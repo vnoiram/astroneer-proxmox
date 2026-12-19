@@ -1,0 +1,13 @@
+# Runtime data and secrets
+data/
+.env
+# Build and export outputs
+*.oci.tar
+*.oci.tar.sha256
+# Audit/test outputs
+audit/results/
+.coverage
+htmlcov/
+.ruff_cache/
+__pycache__/
+*.pyc

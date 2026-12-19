@@ -1,0 +1,5 @@
+[run]
+branch = True
+source = local, proxmox
+patch = subprocess
+parallel = True

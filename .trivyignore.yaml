@@ -1,0 +1,13 @@
+# DS-0031: the only build args are the public WineHQ key fingerprint and an
+# optional SteamCMD tarball SHA256; neither is a secret. Scoped to Dockerfile.
+# DS-0026: no HEALTHCHECK by design; the supervisor + restart policy own
+# liveness, and a guessed probe could restart a healthy game server.
+misconfigurations:
+  - id: DS-0031
+    paths:
+      - Dockerfile
+    statement: "Build args are a public key fingerprint and an optional tarball hash, not secrets."
+  - id: DS-0026
+    paths:
+      - Dockerfile
+    statement: "Supervisor and restart policy own liveness; no guessed health probe."

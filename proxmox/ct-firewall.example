@@ -1,0 +1,9 @@
+# New dedicated CT only. Do not overwrite an existing ruleset.
+[OPTIONS]
+enable: 1
+policy_in: DROP
+policy_out: ACCEPT
+
+[RULES]
+IN DROP -p tcp -dport 1234
+IN ACCEPT -p udp -dport 7777

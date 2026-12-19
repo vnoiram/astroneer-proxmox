@@ -1,0 +1,38 @@
+services:
+  astroneer:
+    image: local/astroneer-upstream:0.14
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-debian:trixie-slim}
+        WINE_VERSION: ${WINE_VERSION:-}
+        STEAMCMD_SHA256: ${STEAMCMD_SHA256:-}
+    platform: linux/amd64
+    # Locally built image only; never pull a same-named registry image.
+    pull_policy: never
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,nosuid,nodev,size=512m,mode=1777"
+    restart: "no"
+    stdin_open: true
+    tty: true
+    stop_grace_period: 240s
+    user: "10000:10000"
+    # Time zone for log times, and for AutoRestartAt when launcher.toml has no TimeZone (e.g. TZ=Asia/Tokyo in .env).
+    environment:
+      TZ: "${TZ:-Etc/UTC}"
+    cpus: 4
+    mem_limit: 6g
+    memswap_limit: 6g
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "7777:7777/udp"
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,8 @@
+title = "astroneer-upstream gitleaks config"
+
+# WINE_KEY_FPR is the public WineHQ signing-key fingerprint used to verify
+# the downloaded key; it is not a secret.
+[allowlist]
+description = "public WineHQ key fingerprint in Dockerfile"
+regexes = ['''WINE_KEY_FPR=[0-9A-F]{40}''']
+paths = ['''Dockerfile$''']
