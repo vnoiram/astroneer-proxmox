@@ -173,6 +173,7 @@ def main():
     for cmd in ('run','update','backup','doctor','password','maintenance','netcheck'):sub.add_parser(cmd)
     k=sub.add_parser('console');k.add_argument('command',nargs='+')
     r=sub.add_parser('restore');r.add_argument('archive')
+    i=sub.add_parser('import');i.add_argument('folder')
     args=a.parse_args()
     if args.cmd=='console':return console(args.command)
     if p.DATA == pathlib.Path('/data') and not mounted_data(p.DATA):
@@ -199,6 +200,8 @@ def main():
         with p.lock():p.configure(args.public_ip,args.owner,args.name,args.save,args.new_world)
     elif args.cmd=='restore':
         with p.lock():p.restore(args.archive)
+    elif args.cmd=='import':
+        with p.lock():p.import_world(args.folder)
     elif args.cmd=='backup':
         with p.lock():
             p.directories();normal=p.read_marker('last-exit',{'graceful','unverified'})=='graceful';saved=p.read_marker('last-save',{'observed','unverified'})=='observed'

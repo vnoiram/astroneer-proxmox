@@ -11,3 +11,4 @@ htmlcov/
 .ruff_cache/
 __pycache__/
 *.pyc
+.pre-push-check-ignore.md

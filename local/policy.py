@@ -3,7 +3,7 @@
 The launcher (astro_launcher.py) runs the game, console, PlayFab and stop
 sequence; this module holds the checks both it and run.py rely on.
 """
-import codecs, errno, contextlib, datetime as dt, fcntl, ipaddress, json, os, re, secrets, shutil, socket, stat, sys, tarfile, tempfile, time, tomllib, unicodedata, uuid
+import codecs, errno, contextlib, datetime as dt, fcntl, ipaddress, json, os, re, secrets, shlex, shutil, socket, stat, sys, tarfile, tempfile, time, tomllib, unicodedata, uuid
 from pathlib import Path
 DATA=Path(os.environ.get('ASTRO_DATA','/data'))
 GAME=DATA/'game'; SAVED=GAME/'Astro/Saved'; SAVES=SAVED/'SaveGames'; CONFIG=SAVED/'Config/WindowsServer'
@@ -241,6 +241,70 @@ def _kept_launcher_settings():
     return {k:cfg[k] for k in TUNABLE if k in cfg and isinstance(cfg[k],(bool,int,float,str))
             and not (isinstance(cfg[k],str) and ('\n' in cfg[k] or len(cfg[k])>64))}
 
+SAVEGAME_NAME=re.compile(r'(?P<name>[^/\\$]+)\$\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}\.savegame')
+IMPORT_DEPTH=8
+
+def _copy_in(source,dest):
+    """Copy one regular file (never through a link) to dest, private, without replacing anything."""
+    fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError('Not a regular file: '+str(source))
+        out,tmp=tempfile.mkstemp(dir=dest.parent,prefix='.astro-import-',suffix='.partial')
+        try:
+            with os.fdopen(out,'wb') as w, os.fdopen(os.dup(fd),'rb') as r:
+                shutil.copyfileobj(r,w,1024*1024);w.flush();os.fsync(w.fileno())
+            os.chmod(tmp,0o600)
+            os.link(tmp,dest)  # fails if dest exists: nothing is overwritten
+        finally: os.unlink(tmp)
+    finally: os.close(fd)
+
+def import_world(src):
+    """Copy a world (*.savegame) and, if present, AstroServerSettings.ini from a folder the operator
+    filled (pct push, a mount, a copy) into an empty data volume. Prints the next command."""
+    src=Path(src)
+    if src.is_symlink() or not src.is_dir(): raise ValueError('Import folder not found (or a link): '+str(src))
+    saves=[];inis=[]
+    for here,dirs,files in os.walk(src,followlinks=False):
+        if len(Path(here).relative_to(src).parts)>=IMPORT_DEPTH: dirs[:]=[]
+        dirs[:]=[d for d in dirs if not (Path(here)/d).is_symlink()]
+        for f in files:
+            path=Path(here)/f
+            if path.is_symlink(): continue
+            if f.endswith('.savegame'):
+                if not SAVEGAME_NAME.fullmatch(f): raise ValueError('Unexpected save file name (expected NAME$YYYY.MM.DD-hh.mm.ss.savegame): '+f)
+                saves.append(path)
+            elif f.casefold()=='astroserversettings.ini': inis.append(path)
+    if not saves: raise ValueError('No .savegame files found in '+str(src))
+    names=[p.name for p in saves]
+    if len(set(names))!=len(names): raise ValueError('The same save file appears twice; keep one copy in the import folder')
+    if len(inis)>1: raise ValueError('More than one AstroServerSettings.ini found; keep only the one from the old server')
+    worlds=sorted({SAVEGAME_NAME.fullmatch(n)['name'] for n in names})
+    for w in worlds: safe_save(w)
+    directories()
+    for target in (SAVES,SETTINGS): reject_symlinks(target)
+    if any(SAVES.glob('*.savegame')): raise ValueError('SaveGames is not empty; import only into a new data volume')
+    if SETTINGS.exists(): raise ValueError('AstroServerSettings.ini already exists; import only into a new data volume')
+    active=None
+    if inis:
+        ini_text(inis[0]);require_single_section(inis[0],SECTION)  # readable, one settings section
+        active=read_ini(inis[0],SECTION,'ActiveSaveFileDescriptiveName')
+    copied=[]
+    try:
+        pairs=([(inis[0],SETTINGS)] if inis else [])+[(f,SAVES/f.name) for f in sorted(saves,key=lambda f:f.name)]
+        for path,dest in pairs:
+            _copy_in(path,dest);copied.append(dest)
+    except BaseException:
+        # All or nothing: the volume was empty, so take back only what this run wrote.
+        for dest in copied: dest.unlink(missing_ok=True)
+        raise
+    if active not in worlds:
+        newest=max(saves,key=lambda p:p.name.split('$',1)[1])
+        active=SAVEGAME_NAME.fullmatch(newest.name)['name']
+    print('Imported',len(saves),'save file(s); worlds:',', '.join(worlds))
+    print('Settings file:','imported' if inis else 'none (a new one is made by configure)')
+    print('Next: astro-local configure --public-ip ... --owner ... --save '+shlex.quote(active))
+    return active
+
 def configure(ip,owner,name,save,new=False):
     require_public(ip);field(owner);field(name);safe_save(save);directories()
     if not new and not save_snapshot(save): raise ValueError('Expected existing save missing or empty')
@@ -453,6 +517,8 @@ def doctor():
             print(proto.upper(),port,'local socket present' if bound else 'not listening')
         except (OSError,ValueError,IndexError): print(proto.upper(),port,'not observable')
     print('Update failure marker:',(DATA/'update.failed').exists())
+    if (DATA/'import').is_dir() and not (DATA/'import').is_symlink():
+        print('Note: data/import still holds the files used by import; delete it once the world is confirmed (backups do not include it)')
     if DATA.stat().st_mode & 0o077: print('Warning: data directory is group/other accessible; expected mode 0700')
     for name,allowed in (('last-exit',{'graceful','unverified'}),('last-save',{'observed','unverified'}),('registered',{'startup registration observed'})):
         print(name,read_marker(name,allowed) or 'not observed')

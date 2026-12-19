@@ -1,6 +1,6 @@
 # Proxmox OCI専用手順・レビュー v0.14（検証候補）
 
-v0.6のレビュー結果に基づく改訂。v0.14でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施。READMEのDocker側受入試験を先に完了すること。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
+v0.6のレビュー結果に基づく改訂。v0.14でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施（§4.1の手順は、空の /data を持つCTを模したDockerコンテナで、pct exec 相当の環境を空にした実行により本物のゲームで確認した）。READMEのDocker側受入試験を先に完了すること。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
 
 ## 1. PVEバージョンと構成の判定
 
@@ -136,6 +136,43 @@ pct exec 150 -- setpriv --reuid=10000 --regid=10000 --clear-groups /usr/local/bi
 pct exec 150 -- setpriv --reuid=10000 --regid=10000 --clear-groups /usr/local/bin/astro-local update
 ```
 
+### 4.1 既存データをCTに置いて直接始める（Dockerを経由しない）
+
+移行元の `.savegame` と `AstroServerSettings.ini` をPVEホストに置き、CTへ送って取り込む。何をコピーするかはREADMEの「既存データからの移行」の表と同じ（`Engine.ini` とログは送らない）。上の手順で /data の所有者と書込み試験まで終えてから行う。CTは起動したまま（/data が空なので待機モード）。`pct push` は起動中のCTにだけ送れる。
+
+```bash
+A="setpriv --reuid=10000 --regid=10000 --clear-groups /usr/local/bin/astro-local"
+# 作業中に再起動しても勝手にゲームを始めないようにする
+pct exec 150 -- setpriv --reuid=10000 --regid=10000 --clear-groups touch /data/maintenance
+# 受け取り場所（UID 10000、0700）
+pct exec 150 -- setpriv --reuid=10000 --regid=10000 --clear-groups install -d -m 0700 /data/import
+# PVEホストの移行元ファイルを1つずつ送る（/root/astro-old は例。$ を含む名前は引用符で囲む）
+for f in /root/astro-old/*.savegame /root/astro-old/AstroServerSettings.ini; do
+  pct push 150 "$f" "/data/import/$(basename "$f")" --user 10000 --group 10000 --perms 0600
+done
+pct exec 150 -- ls -l /data/import
+# 取り込み。ワールド名と次に打つ configure が表示される
+pct exec 150 -- $A import /data/import
+pct exec 150 -- $A configure --public-ip '実際のグローバルIPv4' --owner '自分のSteam名' --name 'ASTRONEER-3' --save '表示されたワールド名'
+pct exec 150 -- $A doctor
+pct exec 150 -- $A update
+pct exec 150 -- $A password
+```
+
+`import` は送られた中から `名前$YYYY.MM.DD-hh.mm.ss.savegame` 形式のファイルと `AstroServerSettings.ini`（1つだけ）を探し、`/data/game/Astro/Saved` に権限0600でコピーする。フォルダ構成ごと送った場合も中を探す。リンクはたどらない。SaveGamesに既にワールドがある、または設定ファイルが既にある /data には取り込まない（新しい /data 専用）。INIの `ActiveSaveFileDescriptiveName` が送ったワールドにあればその名前、なければいちばん新しいファイルの名前を表示する。`configure` が残す値と作り直す値はREADMEのとおり（`ServerGuid`、プレイヤーの区分は残り、短いパスワードは作り直す）。
+
+`pct push` はCTの名前空間に入ってからファイルを作るので、`--user 10000 --group 10000` はCT内のUID/GIDとして数値のまま効き、既にある宛先には書かない（pve-containerのソース `src/PVE/CLI/pct.pm` で確認。実機では未試験）。`ls -l` の所有者が `10000`（または `astro`）、権限が `-rw-------` でなければ、取り込む前に `pct exec 150 -- chown 10000:10000 '/data/import/ファイル名'` と `chmod 0600` で直す。PVEホスト側からボリュームを直接開いて（`pct mount` 等）書き込むことはしない（ホスト側のUIDはidmapで変わるため、所有者を誤りやすい）。
+
+取り込みと更新が終わったら、§5の手順で `maintenance` を消して起動する。起動後は次で確認する。
+
+```bash
+pct exec 150 -- $A console info
+pct exec 150 -- $A console savegame list
+pct exec 150 -- $A console player get '移行元で登録していたプレイヤー名'
+```
+
+ゲーム内で建物・アイテム・各プレイヤーの進行を確かめたら、§5のメンテナンス手順で待機状態にして `backup` を取り、`pct exec 150 -- setpriv --reuid=10000 --regid=10000 --clear-groups rm -r /data/import` で受け取り場所を消す（`doctor` は残っていると知らせる）。PVEホストの移行元ファイルは消さない。
+
 `pct exec` はPID1のOCI ENVを継承しない。v0.8のastro-local wrapperはASTRO_DATA=/data、STEAMCMD=/data/steamcmd/steamcmd.sh、HOME/WINEPREFIX/WINEDEBUG/WINEDLLOVERRIDES/LANGなどを明示設定する。アーカイブに含まれないWine prefix・SteamCMD・ゲーム本体は再取得する。復元失敗なら停止し、ログを確認する。v0.7以降は不正な設定の検出を公開前に移し、通常のI/O例外では巻き戻すが、ホスト電源断を含む完全なトランザクションではない。残留ファイルを機械的に消さず、別の新規CTで再試行する。
 
 ## 5. 停止・運用・更新
@@ -176,6 +213,7 @@ PBS/NASをバックアップの保存先にすることと、ゲームの実行�
 | PVE-10 | 新OCIへの更新/旧版ロールバック | 旧CT保存、二重登録なし、ゲーム内整合性 |
 | PVE-11 | OOM・ディスク不足・通信切断 | 失敗検知、データ保護、無限再起動なし |
 | PVE-12 | ライブ移行/HA | 本版では対象外。必要なら別途試験 |
+| PVE-13 | §4.1の直接取り込み（pct push と import） | 所有者10000・0600で届き、ServerGuidと区分が残り、起動・正常停止できる |
 
 `check.py`はPVE-01/02/03/05/08の一部を確認するだけ。実機でPASSした項目はまだない。
 
@@ -185,6 +223,7 @@ PBS/NASをバックアップの保存先にすることと、ゲームの実行�
 - PVEパッケージ変更履歴（6.0.19、6.1.0、6.1.1、後続セキュリティ修正）: https://github.com/proxmox/pve-container/blob/master/debian/changelog
 - 2026-11-04 開発者のOCI E2Eテスト提案（採用済みと断定しない）: https://lore.proxmox.com/pve-devel/20261104190345.2573464-20-m.koeppl%40proxmox.com/
 - pctコマンド仕様: https://github.com/proxmox/pve-docs/blob/master/generated/pct.1-synopsis.adoc
+- `pct push` の実装（起動中のCTのみ、名前空間内で作成、数値UID/GID）: https://github.com/proxmox/pve-container/blob/master/src/PVE/CLI/pct.pm
 - Firewall: https://github.com/proxmox/pve-docs/blob/master/pve-firewall.adoc
 - Backup: https://github.com/proxmox/pve-docs/blob/master/vzdump.adoc
 - ホスト停止: https://github.com/proxmox/pve-docs/blob/master/pvenode.adoc

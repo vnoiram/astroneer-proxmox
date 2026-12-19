@@ -88,7 +88,9 @@ docker compose exec astroneer astro-local password
 
 `doctor` で止まったときの主な原因: `Expected existing save missing or empty` は `--save` の名前と `.savegame` の名前が合っていない。所有者やパーミッションの誤りは、上の `install` をやり直す。INIを手で直した場合は `configure` をもう一度実行する。起動後、`info` のワールド名と `savegame list` に移したワールドがあること、ゲーム内で建物・アイテム・各プレイヤーの進行が残っていることを確かめ、`docker compose stop -t 240` のあと `backup` で `confirmed-stop` のバックアップを作る。
 
-上の手順は、Windows形式のフォルダ（CRLFのINI、短いパスワード、管理者1人）を本物のゲーム（1.47.12.0）で移行して確認した。`ServerGuid` と管理者が残り、パスワードは作り直され、ポートは7777になり、正常停止と確認済みバックアップまでできた。
+Proxmoxでは、ファイルをCTに `pct push` で送り、CT内で `astro-local import` してから同じ `configure` を行う（Dockerを経由しない。[PROXMOX.md §4.1](PROXMOX.md#41-既存データをctに置いて直接始めるdockerを経由しない)）。
+
+上の手順は、Windows形式のフォルダ（CRLFのINI、短いパスワード、登録済みプレイヤー1人）を本物のゲーム（1.47.12.0）で移行して確認した。`ServerGuid` とプレイヤーの区分が残り、パスワードは作り直され、ポートは7777になり、正常停止と確認済みバックアップまでできた。
 
 ## 3. 接続・管理コンソール
 
@@ -179,7 +181,7 @@ Proxmoxでは環境変数を足さず、`TimeZone` を使う。
 
 ## 5. OCIをProxmoxへ移行（Docker受入試験後のみ）
 
-専用の **[PROXMOX.md](PROXMOX.md)** を使用する。v0.6以前のProxmox手順は使わない。CTのUSER、PID 1、/dataマウント、停止時間、管理ユーザーの環境、RCON遮断、バックアップと別CT復元を個別に試験する。付属の `proxmox/check.py` は読み取り専用の補助チェック。実ネットワークやゲームの正常性を証明するものではない。
+専用の **[PROXMOX.md](PROXMOX.md)** を使用する。既存のワールドは、DockerでのバックアップをCTで `restore` する方法（§4）と、移行元のファイルをCTに直接置いて取り込む方法（§4.1）のどちらでもよい。v0.6以前のProxmox手順は使わない。CTのUSER、PID 1、/dataマウント、停止時間、管理ユーザーの環境、RCON遮断、バックアップと別CT復元を個別に試験する。付属の `proxmox/check.py` は読み取り専用の補助チェック。実ネットワークやゲームの正常性を証明するものではない。
 
 ### 5.1 Proxmox Firewall（必須・CT起動前）
 
