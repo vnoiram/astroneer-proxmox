@@ -1,4 +1,4 @@
-# ASTRONEER 自前ビルド v0.17 — 独自ランチャー版（検証候補）
+# ASTRONEER 自前ビルド v0.18 — 独自ランチャー版（検証候補）
 
 ゲームの起動・停止、PlayFab認証と古いロビーの登録解除・登録確認、管理コンソール（RCON、TCP 1234）、プレイヤー管理、ワールド切替、通知はこのキット独自のランチャー（`local/`、Python標準ライブラリのみ）が行う。設計にあたり **birdhimself/AstroTuxLauncher** の動作を参考にしたが、そのコードは含まない。非公式の配布済みコンテナ、ベースWineイメージ、DepotDownloader、pipの追加パッケージは使用しない。WineとSteamCMDは公式配布元から取得。amd64/x86-64限定、暗号化必須、3人用、UDP 7777固定、TCP 1234は外部公開しない。
 
@@ -9,7 +9,7 @@
 - Proxmox: OCI Application Containerを利用できるVE 9.1以降、かつpve-container 6.1.0以上（OCI USER反映の最低条件、最新版の適用可能なセキュリティ修正を推奨）。まず隔離したDebian VM上のDocker（またはPodman）でテストする。VE本体にDockerやPodmanを入れない。OCI機能はTechnology Previewのため、問題があればDebian VM＋同じComposeを本番にできる。
 - VM/CTの目安: 4 vCPU、6 GiB RAM（余裕があれば8 GiB）、1 GiB swap、OCI rootfs 12 GiB以上、/data 32 GiB以上。実ワールドにより増やす。ゲーム本体＋SteamCMD＋Wine prefix＋バックアップ＋更新時作業容量を考慮。空き5 GiBチェックは最低限であり、必要容量の保証ではない。
 - 公開モード（既定）: グローバルIPv4を手動で調べる。ルーターのWAN IPv4と外部から見えるIPの一致、UDP 7777の転送可否、MAP-E割当ポート、DS-Lite、CGNAT、二重NAT、NATループバックを確認。私用IPや100.64/10は指定不可。固定ポート7777が利用できない回線では公開モードをそのまま使えない。
-- ローカルモード（LAN内のみ、v0.15追加）: `configure --local` で、CT/コンテナ自身の私用LAN IPv4（10/8、172.16/12、192.168/16）を `--public-ip` に指定できる。ルーターのポート転送・グローバルIP・NATループバックは不要。ループバック、CGNAT（100.64/10）、リンクローカル、グローバルIPはローカルモードでは指定不可。モードは `/data/network-mode` に保存され、`doctor`・起動・バックアップ/復元でも同じ判定を使う。既存データ（マーカーなし）は公開モードとして扱う。v0.16でローカルモードはPlayFabを完全にスキップする（稼働確認・ログイン・古いロビー解除・登録待ち・ロビー定期確認・ロビー消失再起動を一切行わない）。起動完了の判定はプロセス生存＋管理コンソールの統計・プレイヤー・セーブ一覧の実応答のみ（最大180秒、v0.17でTCP接続だけでは完了としないよう修正）。参加はゲームのサーバー一覧で `LAN IPv4:7777` を直打ちする想定。**未検証:** ゲーム本体自身がPlayFabへ登録しようとして失敗した場合にどう振る舞うか、LANクライアントがIP直打ちで実際に参加できるかは実機未確認。公開モードのPlayFab挙動は従来通り。
+- ローカルモード（LAN内のみ、v0.15追加）: `configure --local` で、CT/コンテナ自身の私用LAN IPv4（10/8、172.16/12、192.168/16）を `--public-ip` に指定できる。ルーターのポート転送・グローバルIP・NATループバックは不要。ループバック、CGNAT（100.64/10）、リンクローカル、グローバルIPはローカルモードでは指定不可。モードは `/data/network-mode` に保存され、`doctor`・起動・バックアップ/復元でも同じ判定を使う。既存データ（マーカーなし）は公開モードとして扱う。v0.16でローカルモードはPlayFabを完全にスキップする（稼働確認・ログイン・古いロビー解除・登録待ち・ロビー定期確認・ロビー消失再起動を一切行わない）。起動完了の判定はプロセス生存＋管理コンソールの統計・プレイヤー・セーブ一覧の実応答のみ（最大180秒、v0.18でTCP接続だけでは完了としないよう修正）。参加はゲームのサーバー一覧で `LAN IPv4:7777` を直打ちする想定。v0.18で、ゲーム本体（Wine経由）の標準出力・標準エラーは常時 `/data/logs/game-<日時>-<pid>.log` に保存され（従来はDEBUGログのみで、`LogDebugMessages` はポリシーで強制オフのため通常は捨てられていた）、異常終了時はゲーム自身のログ `/data/game/Astro/Saved/Logs/*.log` の末尾30行もlauncherログへ転記される。**未検証:** ゲーム本体自身がPlayFabへ登録しようとして失敗した場合にどう振る舞うか、LANクライアントがIP直打ちで実際に参加できるかは実機未確認。公開モードのPlayFab挙動は従来通り。
 - Steam版を3人とも利用する前提。非公式自宅サーバーへのXbox/MS Store等の対応は別途確認。自分だけが使用権を持つIP:7777を使う。ランチャーは起動時に同一エンドポイントの古いPlayFabロビーを登録解除するため、別サーバーと同時に使わない。
 - Windowsでゲーム終了後、`%LOCALAPPDATA%\Astro\Saved\SaveGames` を別場所にコピー。`.savegame`を使用。オリジナルは削除しない。
 
@@ -26,7 +26,7 @@ docker compose build --pull
 ランチャーは `local/` の全ファイルをイメージの `/opt/astro/launcher/` に読み取り専用で入れるだけで、pipやvenvは使わない。ビルド後に `/opt/astro/packages.tsv`（Debianパッケージ一覧）を保管し、Trivy等で検査する。プロセス単位のテスト（`tests/test_run.py`）はroot・setpriv・Xvfb・tiniが必要なため、通常の開発機ではスキップされる。ビルドしたイメージ内で次のように実行すると、実際の起動入口とランチャーを模擬ゲーム・模擬SteamCMD・模擬PlayFabに対して動かす（外部には接続しない、約4分）。
 
 ```bash
-docker run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests local/astroneer-upstream:0.17 -m unittest -v test_run
+docker run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests local/astroneer-upstream:0.18 -m unittest -v test_run
 ```
 
 ### 1.1 Podmanでビルドする（Dockerの代わり）
@@ -38,11 +38,11 @@ python3 -m unittest discover -s tests -v
 # 任意の固定値は環境変数で渡す（build-image.shは.envを読まない）:
 #   BASE_IMAGE=debian:trixie-slim@sha256:... WINE_VERSION=... STEAMCMD_SHA256=... ASTRO_ENGINE=podman sh build-image.sh
 ASTRO_ENGINE=podman sh build-image.sh
-podman run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests local/astroneer-upstream:0.17 -m unittest -v test_run
+podman run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests local/astroneer-upstream:0.18 -m unittest -v test_run
 ASTRO_ENGINE=podman sh export-oci.sh
 ```
 
-- `build-image.sh` は `podman build --format docker --no-hosts` で作る。Podman既定のOCI形式ではDockerfileの `SHELL`（bash＋pipefail）が無視されて `/bin/sh` で実行されるため（実際に確かめた）。`--no-hosts` を付けないと、Podmanはイメージに空の `/etc/hosts` を残す（付けるとDebian標準の localhost だけの `/etc/hosts` が入る。Docker版には `/etc/hosts` 自体が入らない。ランチャーは管理コンソールへ `127.0.0.1` で直接つなぐ。この差でゲームの動きが変わらないかは実機で確かめていない）。同じDockerfileをDockerとPodmanでビルドして書き出し、この `/etc/hosts` 以外は、設定（USER、ENTRYPOINT、環境変数、停止シグナル、ポート）と約2万3千個の全ファイルの所有者・権限が一致することを確かめた。書き出す `.oci.tar` はどちらも同じOCI形式（gzipレイヤー、タグ `0.17`）。
+- `build-image.sh` は `podman build --format docker --no-hosts` で作る。Podman既定のOCI形式ではDockerfileの `SHELL`（bash＋pipefail）が無視されて `/bin/sh` で実行されるため（実際に確かめた）。`--no-hosts` を付けないと、Podmanはイメージに空の `/etc/hosts` を残す（付けるとDebian標準の localhost だけの `/etc/hosts` が入る。Docker版には `/etc/hosts` 自体が入らない。ランチャーは管理コンソールへ `127.0.0.1` で直接つなぐ。この差でゲームの動きが変わらないかは実機で確かめていない）。同じDockerfileをDockerとPodmanでビルドして書き出し、この `/etc/hosts` 以外は、設定（USER、ENTRYPOINT、環境変数、停止シグナル、ポート）と約2万3千個の全ファイルの所有者・権限が一致することを確かめた。書き出す `.oci.tar` はどちらも同じOCI形式（gzipレイヤー、タグ `0.18`）。
 - Podmanでは、`BASE_IMAGE` に `debian:trixie-slim` のような短い名前を渡すと `docker.io/library/` を補って使う（Podmanの設定によっては短い名前を受け付けないため）。
 - `ASTRO_ENGINE` を省くと、Dockerが入っていればDocker（Podmanも入っているときはDockerのデーモンが応答する場合だけ）、なければPodmanを使う。podman-dockerパッケージの `docker` コマンドはPodmanとして扱う。
 - SELinuxが有効なホスト（Fedora等）では、テストの `-v` を `"$PWD:/src:ro,Z"` にする必要がある場合がある。
@@ -54,7 +54,7 @@ ASTRO_ENGINE=podman sh export-oci.sh
 
 1. 自分のGitHubリポジトリ（非公開でよい）を作り、展開したこのフォルダの中身を、`.github/` がリポジトリの最上位に来るように置いてpushする。`data/`、`.env`、セーブは入れない（`.gitignore` で除外済み。pushする前に `git status` で確認する）。
 2. リポジトリの Actions タブ → build-oci → Run workflow。engine（docker / podman）、任意の BASE_IMAGE・WINE_VERSION・STEAMCMD_SHA256、イメージ内テストの有無、保存日数（1〜90日、既定7日）を選ぶ。
-3. 実行が成功したら、実行結果ページの Artifacts から `astroneer-upstream-0.17-oci-docker`（podmanを選んだ場合は `-podman`）をダウンロードして展開し、`sha256sum -c astroneer-upstream-0.17.oci.tar.sha256` を確認する。実行結果の Summary にも同じSHA256が出る。
+3. 実行が成功したら、実行結果ページの Artifacts から `astroneer-upstream-0.18-oci-docker`（podmanを選んだ場合は `-podman`）をダウンロードして展開し、`sha256sum -c astroneer-upstream-0.18.oci.tar.sha256` を確認する。実行結果の Summary にも同じSHA256が出る。
 4. 以降は [PROXMOX.md §2](PROXMOX.md#2-ociの準備とct作成) のとおりPVEへ転送し、PVE上でもSHA256を再確認する。
 
 - 手動実行のみ（pushなどでは動かない）。権限は `contents: read` だけで、シークレット、レジストリへのログイン、イメージの公開は無い。actionsはコミットSHAで固定している（actions/checkout v7.0.1、actions/upload-artifact v7.0.2）。更新するときは公式リポジトリでSHAを確かめて差し替える。
@@ -209,7 +209,7 @@ Proxmoxでは環境変数を足さず、`TimeZone` を使う。
 
 `appmanifest_728470.acf` が古い場合、SteamCMDの成功表示だけでは最新ゲームであると保証できない。`data/game/build.version` と、実際のクライアント・サーバーのバージョンおよび接続を照合する。`find data/game data/steamcmd -name appmanifest_728470.acf` でメタデータの位置を確認してもよい。`validate` を毎回実行しているが、それだけで古いメタデータ問題を必ず回避できるわけではない。
 
-再取得が必要なら、既存領域を破壊せず、別の空データ領域で行う。先に正常停止と確認済みバックアップを別ストレージにコピーする。別Composeプロジェクト/ディレクトリに同じv0.17の設定を用意し、空のdataをUID10000で作成、`astro-local restore`（Composeでは `docker compose run --rm astroneer restore /data/restore.tar.gz`）でアーカイブを復元する。`update` で新規取得し、旧サーバーを停止したまま接続・進行・保存を検証する。旧データの削除は不要。新旧の同時起動は禁止。具体的には後述のOCI移行と同じくSaved・設定を復元し、ゲーム本体とSteamCMDは再取得する。ZIPやゲームの全ボリュームを消す操作は自動化しない。
+再取得が必要なら、既存領域を破壊せず、別の空データ領域で行う。先に正常停止と確認済みバックアップを別ストレージにコピーする。別Composeプロジェクト/ディレクトリに同じv0.18の設定を用意し、空のdataをUID10000で作成、`astro-local restore`（Composeでは `docker compose run --rm astroneer restore /data/restore.tar.gz`）でアーカイブを復元する。`update` で新規取得し、旧サーバーを停止したまま接続・進行・保存を検証する。旧データの削除は不要。新旧の同時起動は禁止。具体的には後述のOCI移行と同じくSaved・設定を復元し、ゲーム本体とSteamCMDは再取得する。ZIPやゲームの全ボリュームを消す操作は自動化しない。
 
 ### ヘッドレス起動と接続の確認
 

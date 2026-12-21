@@ -3,7 +3,7 @@
 The console server and PlayFab are local doubles built from the public
 protocol descriptions (tests/fakes.py); no real service is contacted.
 """
-import importlib, json, os, socket, sys, tempfile, threading, time, types, unittest
+import importlib, io, json, os, socket, sys, tempfile, threading, time, types, unittest
 from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
@@ -201,6 +201,26 @@ class CommandTest(LauncherBase):
         self.run_cmd('shutdown');self.assertTrue(self.srv.stop.is_set())
     def test_commands_wait_for_running_state(self):
         self.srv.state='starting';self.run_cmd('kick Bob');self.assertNotIn('kick g2',self.c.calls)
+
+class GameLogTest(LauncherBase):
+    def test_game_output_always_saved_to_file(self):
+        srv=self.server();handle=srv.open_game_log()
+        self.assertIsNotNone(handle)
+        srv._pump(io.BytesIO(b'line one\nPlayFab failed\n'),handle)
+        self.assertEqual(srv.game_log_path.parent,p.DATA/'logs')
+        self.assertEqual(srv.game_log_path.read_text(),'line one\nPlayFab failed\n')
+        self.assertEqual(list(srv.output),['line one','PlayFab failed'])
+    def test_dump_game_file_log_tail(self):
+        logs=p.SAVED/'Logs';logs.mkdir(parents=True,exist_ok=True)
+        (logs/'AstroServer.log').write_text('\n'.join(f'log {i}' for i in range(50))+'\n')
+        srv=self.server()
+        with self.assertLogs(L.LOG,level='WARNING') as captured: srv.dump_game_file_log(lines=3)
+        text='\n'.join(captured.output)
+        self.assertIn('AstroServer.log',text);self.assertIn('[gamelog] log 49',text);self.assertNotIn('log 46',text)
+    def test_dump_game_file_log_missing(self):
+        srv=self.server()
+        with self.assertLogs(L.LOG,level='WARNING') as captured: srv.dump_game_file_log()
+        self.assertIn('No game log file',captured.output[0])
 
 class StopTest(LauncherBase):
     def test_graceful_stop_saves_then_shuts_down(self):

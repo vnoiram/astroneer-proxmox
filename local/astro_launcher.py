@@ -210,7 +210,7 @@ class Server:
         self.state='off';self.process=None;self.lobby=None;self.build=None
         self.stop=threading.Event();self.commands=queue.Queue()
         self.stop_at=None;self.console_lost_at=None;self.shutdown_sent=False;self.shutdown_announced=False
-        self.output=collections.deque(maxlen=40)
+        self.output=collections.deque(maxlen=40);self.game_log_path=None
         self.stats=None;self.players=None;self.save_list=None;self.last_status=None;self.last_lobby_check=None;self.lobby_missing=False
         self.restart_reason=None;self.unlisted_checks=0;self.restart_postponed=False
         self.next_restart=next_restart_time(time.time(),settings.get('restart_every_hours',0),settings.get('restart_at',''),settings.get('time_zone'))
@@ -272,16 +272,64 @@ class Server:
 
     # ---- process
 
+    def open_game_log(self):
+        """Always keep the game's stdout/stderr in /data/logs/game-*.log.
+
+        It used to go only to LOG.debug, and LogDebugMessages is forced off by
+        policy, so a game that quit by itself left no trace at all."""
+        logs=p.DATA/'logs'
+        try:
+            p.reject_symlinks(logs);logs.mkdir(mode=0o700,exist_ok=True)
+            stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+            path=logs/f'game-{stamp}-{os.getpid()}.log'
+            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            old=sorted(f for f in logs.glob('game-*.log') if f.is_file() and not f.is_symlink())
+            for f in old[:-10]: f.unlink(missing_ok=True)
+            self.game_log_path=path
+            return os.fdopen(fd,'w',encoding='utf-8')
+        except (OSError,ValueError) as e:
+            LOG.warning('Game output log unavailable: %s',type(e).__name__);return None
+
     def start_process(self):
         exe=p.GAME/EXE
         p.reject_symlinks(exe)
+        game_log=self.open_game_log()
+        if self.game_log_path is not None:
+            LOG.info('Game stdout/stderr: %s (game log file: %s)',self.game_log_path,p.SAVED/'Logs')
         self.process=subprocess.Popen([self.wine,str(exe),'-log'],env=self.env(),cwd=p.GAME,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-        threading.Thread(target=self._pump,args=(self.process.stdout,),daemon=True).start()
+        threading.Thread(target=self._pump,args=(self.process.stdout,game_log),daemon=True).start()
 
-    def _pump(self,stream):
-        for raw in iter(stream.readline,b''):
-            line=raw.decode('utf-8','replace').rstrip()
-            self.output.append(line);LOG.debug('[game] %s',line)
+    def _pump(self,stream,game_log=None):
+        try:
+            for raw in iter(stream.readline,b''):
+                line=raw.decode('utf-8','replace').rstrip()
+                self.output.append(line);LOG.debug('[game] %s',line)
+                if game_log is not None:
+                    try: game_log.write(line+'\n');game_log.flush()
+                    except OSError: game_log=None
+        finally:
+            if game_log is not None:
+                try: game_log.close()
+                except OSError: pass
+
+    def dump_game_file_log(self,lines=30):
+        """On an unexpected end, copy the tail of the game's own log
+        (/data/game/Astro/Saved/Logs/*.log) into the launcher log: the game
+        often writes its quit reason there and nothing to stdout."""
+        logs=p.SAVED/'Logs'
+        try:
+            p.reject_symlinks(logs)
+            candidates=[f for f in logs.glob('*.log') if f.is_file() and not f.is_symlink()]
+            if not candidates:
+                LOG.warning('No game log file under %s',logs);return
+            newest=max(candidates,key=lambda f:f.stat().st_mtime_ns)
+            with open(newest,'rb') as fh:
+                fh.seek(0,os.SEEK_END);size=fh.tell();fh.seek(max(0,size-65536))
+                tail=fh.read().decode('utf-8','replace').splitlines()[-lines:]
+            LOG.warning('Last %d lines of %s:',len(tail),newest)
+            for line in tail: LOG.warning('[gamelog] %s',line)
+        except (OSError,ValueError) as e:
+            LOG.warning('Game log file unreadable: %s',type(e).__name__)
 
     # ---- console helpers
 
@@ -504,7 +552,12 @@ class Server:
                 p.record_exit(False)
                 if self.state!='stopping':
                     self.events.emit('crash',code=code)
-                    for line in list(self.output)[-20:]: LOG.warning('[game] %s',line)
+                    if self.output:
+                        for line in list(self.output)[-20:]: LOG.warning('[game] %s',line)
+                    else:
+                        LOG.warning('The game wrote nothing to stdout/stderr (WINEDEBUG=%s); see %s',
+                                    self.env().get('WINEDEBUG',''),self.game_log_path or p.DATA/'logs')
+                    self.dump_game_file_log()
                     self.kill();return self.crash_exit()
                 self.kill();return self.crash_exit() if self.restart_reason else 1
             if self.stop.is_set():

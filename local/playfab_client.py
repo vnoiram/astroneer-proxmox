@@ -11,7 +11,7 @@ import json, ssl, time, urllib.error, urllib.request
 TITLE='5EA1'
 BASE='https://5ea1.playfabapi.com'
 SDK='UE4MKPL-1.49.201027'  # SDK tag the game's own requests carry
-USER_AGENT='astroneer-selfhost-launcher/0.17'
+USER_AGENT='astroneer-selfhost-launcher/0.18'
 REPLY_LIMIT=2*1024*1024
 
 class PlayFabError(Exception):

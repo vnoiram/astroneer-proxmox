@@ -1,12 +1,12 @@
 #!/bin/sh
-# Build local/astroneer-upstream:0.17 with Docker or Podman (rootless works).
+# Build local/astroneer-upstream:0.18 with Docker or Podman (rootless works).
 # Engine: ASTRO_ENGINE=docker|podman, or automatic: Docker if installed (and its daemon
 # answers when Podman is also installed), otherwise Podman.
 # Optional build values come from the environment, never from .env:
 #   BASE_IMAGE=debian:trixie-slim@sha256:...  WINE_VERSION=...  STEAMCMD_SHA256=...
 # With Docker, `docker compose build --pull` (README §1) gives the same image.
 set -eu
-image=local/astroneer-upstream:0.17
+image=local/astroneer-upstream:0.18
 [ $# -eq 0 ] || { echo 'Usage: [ASTRO_ENGINE=docker|podman] build-image.sh' >&2; exit 1; }
 cd -- "$(dirname -- "$0")"
 is_podman_shim() { docker --version 2>/dev/null | grep -qi podman; }
