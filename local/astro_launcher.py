@@ -18,6 +18,7 @@ LOG=logging.getLogger('astro')
 EXE='AstroServer.exe'
 
 REGISTRATION_TIMEOUT=600     # whole wait for the game's own lobby registration
+LOCAL_READY_TIMEOUT=180  # local mode: PlayFab is skipped; wait only for process + management console
 REGISTRATION_SETTLE=15       # a lobby seen sooner after launch is not trusted yet
 POLL_BACKOFF_MAX=30          # PlayFab error backoff ceiling (seconds)
 LOGIN_TRIES=5
@@ -72,6 +73,7 @@ def load_settings(path):
         except (zoneinfo.ZoneInfoNotFoundError,ValueError,OSError): raise LaunchError('Unknown TimeZone: '+zone) from None
     settings=p.SETTINGS;engine=p.ENGINE
     port=int(p.read_ini(engine,'URL','Port') or p.GAME_PORT)
+    mode=p.network_mode()  # read once: IP validation and local_mode must agree
     return {
         'wine_boot_timeout':number('WineBootTimeout',120,10,600,(int,)),
         'playfab_interval':number('PlayfabAPIInterval',2,0.5,60),
@@ -84,7 +86,8 @@ def load_settings(path):
         'restart_unlisted':flag('RestartWhenUnlisted',True),
         'backup_minutes':backup_every,
         'backup_keep':number('BackupKeepCount',72,1,1000,(int,)),
-        'public_ip':p.require_public(p.read_ini(settings,p.SECTION,'PublicIP')),
+        'public_ip':p.require_ip(p.read_ini(settings,p.SECTION,'PublicIP'),mode),
+        'local_mode':mode=='local',
         'port':port,
         'console_port':int(p.read_ini(settings,p.SECTION,'ConsolePort') or p.CONSOLE_PORT),
         'console_password':p.read_ini(settings,p.SECTION,'ConsolePassword') or '',
@@ -113,6 +116,7 @@ def setup_logging(debug):
 MESSAGES={
     'start':'Server started (build {build})',
     'registered':'Server listed with PlayFab (lobby {lobby})',
+    'local_ready':'Server ready in local mode (PlayFab skipped; join {endpoint} directly)',
     'shutdown':'Server shutting down',
     'stopped':'Server stopped gracefully',
     'crash':'Server process ended unexpectedly (exit {code})',
@@ -197,7 +201,7 @@ def next_restart_time(now,every_hours,at,tz=None):
 class Server:
     def __init__(self,settings,playfab=None,events=None,console=None,wine=None,wineserver=None):
         self.s=settings
-        self.playfab=playfab or PlayFab()
+        self.playfab=playfab if playfab is not None else (None if settings.get('local_mode') else PlayFab())
         self.events=events or Events()
         self.console=console or Console(settings['console_port'],settings['console_password'])
         self.wine=wine or shutil.which('wine');self.wineserver=wineserver or shutil.which('wineserver')
@@ -246,6 +250,7 @@ class Server:
     # ---- PlayFab
 
     def ensure_ticket(self):
+        if self.s.get('local_mode'): return
         age=self.playfab.ticket_age()
         if age is not None and age<TICKET_REFRESH: return
         for attempt in range(1,LOGIN_TRIES+1):
@@ -258,6 +263,7 @@ class Server:
 
     def remove_stale_lobbies(self):
         """Lobbies still listed for our IP:port are from an earlier run; remove them and remember their IDs."""
+        if self.s.get('local_mode'): return set()
         old=[g['LobbyID'] for g in self.playfab.lobbies(self.game_id)]
         for lobby in old:
             if not self.playfab.deregister(lobby): LOG.warning('Stale lobby %s may still be listed',lobby)
@@ -316,15 +322,16 @@ class Server:
 
     # ---- registration
 
-    def register(self,old):
-        started=time.monotonic();deadline=started+REGISTRATION_TIMEOUT;interval=self.s['playfab_interval'];backoff=interval
-        LOG.info('Waiting for the server to list itself with PlayFab (up to %d s)',REGISTRATION_TIMEOUT)
+    def register(self,old,timeout=None):
+        timeout=REGISTRATION_TIMEOUT if timeout is None else timeout
+        started=time.monotonic();deadline=started+timeout;interval=self.s['playfab_interval'];backoff=interval
+        LOG.info('Waiting for the server to list itself with PlayFab (up to %d s)',timeout)
         while True:
             if self.stop.is_set(): return False
             if self.process.poll() is not None:
                 LOG.error('Server process ended before registration (exit %s)',self.process.returncode);return False
             now=time.monotonic()
-            if now>=deadline: LOG.error('Registration not observed within %d s',REGISTRATION_TIMEOUT);return False
+            if now>=deadline: LOG.error('Registration not observed within %d s',timeout);return False
             try:
                 fresh=[g['LobbyID'] for g in self.playfab.lobbies(self.game_id) if g['LobbyID'] not in old]
                 backoff=interval
@@ -338,14 +345,39 @@ class Server:
                 return True
             self.stop.wait(min(interval,max(0,deadline-time.monotonic())))
 
+    def wait_local_ready(self,old=None):
+        """Local mode: PlayFab is not consulted at all (no health check, login,
+        stale-lobby removal, registration wait or lobby polling).  Ready means
+        the process is alive and its management console answers; LAN clients
+        join the LAN address directly (IP:port in the server list)."""
+        deadline=time.monotonic()+LOCAL_READY_TIMEOUT
+        LOG.info('Local mode: skipping PlayFab; waiting for the server console (up to %d s)',LOCAL_READY_TIMEOUT)
+        while True:
+            if self.stop.is_set(): return False
+            if self.process.poll() is not None:
+                LOG.error('Server process ended before the console answered (exit %s)',self.process.returncode);return False
+            if self.connect_console() and self.refresh():
+                if self.process.poll() is not None:
+                    LOG.error('Server process ended before the console answered (exit %s)',self.process.returncode);return False
+                self.lobby=None
+                LOG.info('Local mode ready: console answers; LAN clients join %s directly',self.game_id)
+                return True
+            self.console.close()  # TCP connect alone (wrong password/other app) is not readiness
+            if time.monotonic()>=deadline:
+                LOG.error('Server console did not answer within %d s',LOCAL_READY_TIMEOUT);return False
+            self.stop.wait(min(2,max(0,deadline-time.monotonic())))
+
     def check_lobby(self):
         """Running-time look-up only; the game keeps its own listing alive."""
+        if self.s.get('local_mode'): return
         # None means never checked (the monotonic clock can be small on a freshly booted host).
         if self.last_lobby_check is not None and time.monotonic()-self.last_lobby_check<LOBBY_CHECK: return
         self.last_lobby_check=time.monotonic()
         try:
             self.ensure_ticket()
-            listed=self.lobby in {g['LobbyID'] for g in self.playfab.lobbies(self.game_id)}
+            found={g['LobbyID'] for g in self.playfab.lobbies(self.game_id)}
+            if self.lobby is None and found: self.lobby=sorted(found)[0]
+            listed=self.lobby in found
         except (PlayFabError,LaunchError) as e:
             LOG.debug('Lobby check failed: %s',e);return
         self.unlisted_checks=0 if listed else self.unlisted_checks+1
@@ -496,7 +528,7 @@ class Server:
 
     def start(self):
         """Full start. Returns the process exit code for run.py."""
-        if not self.playfab.healthy(): raise LaunchError('PlayFab API unavailable')
+        if not self.s.get('local_mode') and not self.playfab.healthy(): raise LaunchError('PlayFab API unavailable')
         if self.stop.is_set(): return 1
         self.wineboot()
         self.ensure_ticket()
@@ -506,7 +538,7 @@ class Server:
         self.open_console_socket()
         self.start_process();self.state='starting'
         LOG.info('Started AstroServer.exe (build %s)',self.build)
-        if not self.register(old):
+        if not (self.wait_local_ready(old) if self.s.get('local_mode') else self.register(old)):
             if self.stop.is_set():
                 # Stop during registration: shut down through the console if possible.
                 while not self.stopping_step():
@@ -517,7 +549,9 @@ class Server:
             p.record_exit(False);self.kill();return self.crash_exit()
         p.atomic(p.DATA/'registered','startup registration observed\n')
         self.state='running';self.last_lobby_check=time.monotonic();self.unlisted_checks=0
-        self.events.emit('start',build=self.build);self.events.emit('registered',lobby=self.lobby)
+        self.events.emit('start',build=self.build)
+        if self.s.get('local_mode'): self.events.emit('local_ready',endpoint=self.game_id)
+        else: self.events.emit('registered',lobby=self.lobby or 'unlisted')
         LOG.info("Type 'help' for console commands")
         return self.run_loop()
 

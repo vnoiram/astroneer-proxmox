@@ -1,6 +1,6 @@
-# Proxmox OCI専用手順・レビュー v0.14（検証候補）
+# Proxmox OCI専用手順・レビュー v0.17（検証候補）
 
-v0.6のレビュー結果に基づく改訂。v0.14でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施（§4.1の手順は、空の /data を持つCTを模したDockerコンテナで、pct exec 相当の環境を空にした実行により本物のゲームで確認した）。READMEのDocker側受入試験を先に行うことを推奨する。Dockerを使わない場合（PodmanやGitHub Actionsでビルド）は、イメージ内テスト（模擬ゲーム）までを済ませ、実ゲームでの確認はCTで行う（README §1.1、§1.2）。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
+v0.6のレビュー結果に基づく改訂。v0.16でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施（§4.1の手順は、空の /data を持つCTを模したDockerコンテナで、pct exec 相当の環境を空にした実行により本物のゲームで確認した）。READMEのDocker側受入試験を先に行うことを推奨する。Dockerを使わない場合（PodmanやGitHub Actionsでビルド）は、イメージ内テスト（模擬ゲーム）までを済ませ、実ゲームでの確認はCTで行う（README §1.1、§1.2）。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
 
 ## 1. PVEバージョンと構成の判定
 
@@ -95,7 +95,7 @@ systemctl is-active proxmox-firewall
    ```
 
    RCONは open であってはならない。対象のCTが稼働し正しいIPであること、IPv4/IPv6の経路があることも確認する。LAN内だけの検査でWANの全経路を保証しない。
-3. ルーターでゲーム用 UDP 7777 のみCTのIPv4へ転送する。TCP 1234、PVE管理用8006、SSH、X11はWANへ公開しない。別回線から自分の公開IPv4へのTCP 1234遮断と、UDP 7777への実ゲーム参加・PlayFab登録を確認する。IPv6公開がある場合は同じ検証を行う。UDPスキャンだけで接続成功を判断しない。失敗時はWAN転送を取り消して診断する。
+3. 公開モードではルーターでゲーム用 UDP 7777 のみCTのIPv4へ転送する。ローカルモードでは転送しない（LANからCTのUDP 7777へ直接届くこと、TCP 1234が遮断されることを別LAN端末で確認する）。TCP 1234、PVE管理用8006、SSH、X11はWANへ公開しない。別回線から自分の公開IPv4へのTCP 1234遮断と、UDP 7777への実ゲーム参加・PlayFab登録を確認する（ローカルモードではPlayFab登録確認は不要、LANからのIP直打ち参加のみ確認）。IPv6公開がある場合は同じ検証を行う。UDPスキャンだけで接続成功を判断しない。失敗時はWAN転送を取り消して診断する。
 4. すべて確認できた場合だけ通常運用・自動起動へ進む。CT復元、NIC変更、FW変更、PVE更新・移行後には再確認する。
 
 ### 3.4 アウトバウンドとネットワーク分離
@@ -154,6 +154,8 @@ pct exec 150 -- ls -l /data/import
 # 取り込み。ワールド名と次に打つ configure が表示される
 pct exec 150 -- $A import /data/import
 pct exec 150 -- $A configure --public-ip '実際のグローバルIPv4' --owner '自分のSteam名' --name 'ASTRONEER-3' --save '表示されたワールド名'
+# LAN内のみ（ローカルモード）なら代わりにCT自身のLAN IPv4を指定し、ルーターのポート転送はしない:
+# pct exec 150 -- $A configure --local --public-ip '192.168.10.50' --owner '自分のSteam名' --name 'ASTRONEER-3' --save '表示されたワールド名'
 pct exec 150 -- $A doctor
 pct exec 150 -- $A update
 pct exec 150 -- $A password

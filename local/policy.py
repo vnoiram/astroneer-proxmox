@@ -10,15 +10,53 @@ GAME=DATA/'game'; SAVED=GAME/'Astro/Saved'; SAVES=SAVED/'SaveGames'; CONFIG=SAVE
 SETTINGS=CONFIG/'AstroServerSettings.ini'; ENGINE=CONFIG/'Engine.ini'; SECTION='/Script/Astro.AstroServerSettings'
 GAME_PORT=7777; CONSOLE_PORT=1234
 
+def _ipv4(value):
+    # Only the canonical dotted-quad text form: IPv4Address also accepts
+    # ints and 4-byte strings, which would corrupt the INI if written back.
+    if not isinstance(value,str): return None
+    try: ip=ipaddress.IPv4Address(value)
+    except ValueError: return None
+    return ip if str(ip)==value else None
+
 def public_ipv4(value):
-    try:
-        ip=ipaddress.IPv4Address(value)
-        return ip.is_global and not ip.is_multicast and not ip.is_reserved
-    except (ValueError,TypeError): return False
+    ip=_ipv4(value)
+    return ip is not None and ip.is_global and not ip.is_multicast and not ip.is_reserved
+
+LAN_NETWORKS=tuple(ipaddress.IPv4Network(x) for x in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
+
+def lan_ipv4(value):
+    ip=_ipv4(value)
+    return ip is not None and any(ip in net for net in LAN_NETWORKS)
+
+def network_mode(root=None):
+    # Marker written by configure; absent means the original public mode, so
+    # data volumes configured before local mode existed keep working.
+    root=DATA if root is None else Path(root)
+    path=root/'network-mode'
+    reject_symlinks(path,root)
+    try: st=os.lstat(path)
+    except FileNotFoundError: return 'public'
+    except OSError as e: raise ValueError('network-mode unreadable; rerun configure') from e
+    # A directory/FIFO/hardlink marker is tampering or corruption, not the
+    # pre-local-mode absence above: never silently fall back to public.
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:
+        raise ValueError('Invalid network-mode; rerun configure')
+    try: value=read_small(path,64).decode().strip()
+    except (OSError,ValueError,UnicodeDecodeError) as e: raise ValueError('network-mode unreadable; rerun configure') from e
+    if value not in ('public','local'): raise ValueError('Invalid network-mode; rerun configure')
+    return value
+
+def require_ip(value,mode=None):
+    if mode is None: mode=network_mode()
+    if mode not in ('public','local'): raise ValueError('Invalid network mode: '+repr(mode))
+    if mode=='local':
+        if not lan_ipv4(value): raise ValueError('Local mode PublicIP must be a private LAN IPv4 (10/8, 172.16/12 or 192.168/16; no loopback/CGNAT/link-local/global)')
+    elif not public_ipv4(value):
+        raise ValueError('PublicIP must be a global IPv4 (no LAN/CGNAT/placeholder); for LAN-only use configure --local')
+    return value
 
 def require_public(value):
-    if not public_ipv4(value): raise ValueError('PublicIP must be a global IPv4 (no LAN/CGNAT/placeholder)')
-    return value
+    return require_ip(value,'public')
 
 def no_external_ip():
     raise RuntimeError('External IP discovery disabled; configure PublicIP explicitly')
@@ -302,17 +340,17 @@ def import_world(src):
         active=SAVEGAME_NAME.fullmatch(newest.name)['name']
     print('Imported',len(saves),'save file(s); worlds:',', '.join(worlds))
     print('Settings file:','imported' if inis else 'none (a new one is made by configure)')
-    print('Next: astro-local configure --public-ip ... --owner ... --save '+shlex.quote(active))
+    print('Next: astro-local configure --public-ip ... --owner ... --save '+shlex.quote(active)+'  (LAN-only: add --local and use the LAN IPv4)')
     return active
 
-def configure(ip,owner,name,save,new=False):
-    require_public(ip);field(owner);field(name);safe_save(save);directories()
+def configure(ip,owner,name,save,new=False,local=False):
+    require_ip(ip,'local' if local else 'public');field(owner);field(name);safe_save(save);directories()
     if not new and not save_snapshot(save): raise ValueError('Expected existing save missing or empty')
     if new and any(SAVES.glob('*.savegame')): raise ValueError('New world requires empty SaveGames; use separate instance')
-    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy'):
+    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy',DATA/'network-mode'):
         reject_symlinks(target)
     require_single_section(SETTINGS,SECTION);require_single_section(ENGINE,'URL');require_single_section(ENGINE,'SystemSettings')
-    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy'):
+    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy',DATA/'network-mode'):
         if target.exists() and not target.is_file(): raise ValueError('Configuration target is not a regular file: '+str(target))
     for target in (SETTINGS,ENGINE):
         if target.is_file(): ini_text(target)
@@ -332,6 +370,7 @@ def configure(ip,owner,name,save,new=False):
         if not usable(read_ini(SETTINGS,SECTION,key)): update_ini(SETTINGS,SECTION,{key:secrets.token_hex(24)})
     update_ini(ENGINE,'URL',{'Port':GAME_PORT});update_ini(ENGINE,'SystemSettings',{'net.AllowEncryption':'True'})
     atomic(DATA/'world-policy','new\n' if new else 'existing\n')
+    atomic(DATA/'network-mode','local\n' if local else 'public\n')
     kept=_kept_launcher_settings()
     text=LAUNCHER_TEMPLATE
     for key,value in kept.items():
@@ -366,12 +405,12 @@ def validate_tree(root, saved, probe_ports=False, promote=False):
     settings=saved/'Config/WindowsServer/AstroServerSettings.ini'
     engine=saved/'Config/WindowsServer/Engine.ini'
     saves=saved/'SaveGames'
-    for target in (settings,engine,saves,root/'world-policy',root/'launcher.toml'):
+    for target in (settings,engine,saves,root/'world-policy',root/'launcher.toml',root/'network-mode'):
         reject_symlinks(target,root)
     require_single_section(settings,SECTION);require_single_section(engine,'URL');require_single_section(engine,'SystemSettings')
     reject_operator_keys(settings,SECTION,('PublicIP','OwnerName','ServerName','ActiveSaveFileDescriptiveName','MaximumPlayerCount','ConsolePort','ServerPassword','ConsolePassword','ServerGuid','OwnerGuid','DenyUnlistedPlayers','AutoSaveGameInterval','BackupSaveGamesInterval','bLoadAutoSave','bWaitForPlayersBeforeShutdown'))
     reject_operator_keys(engine,'URL',('Port',));reject_operator_keys(engine,'SystemSettings',('net.AllowEncryption',))
-    require_public(read_ini(settings,SECTION,'PublicIP'))
+    require_ip(read_ini(settings,SECTION,'PublicIP'),network_mode(root))
     mode=read_small(root/'world-policy',64).decode().strip()
     name=safe_save(read_ini(settings,SECTION,'ActiveSaveFileDescriptiveName'))
     if mode not in ('new','existing'): raise ValueError('Invalid world policy')
@@ -455,11 +494,15 @@ def preflight(probe_ports=True, promote=True):
 
 def backup(reason='offline',keep=7):
     if not re.fullmatch(r'[A-Za-z0-9-]+',reason) or not isinstance(keep,int) or keep<1: raise ValueError('Invalid backup reason/retention')
-    for target in (SAVED,SAVES,DATA/'backups',DATA/'world-policy',DATA/'launcher.toml'):
+    for target in (SAVED,SAVES,SETTINGS,DATA/'backups',DATA/'world-policy',DATA/'launcher.toml',DATA/'network-mode'):
         reject_symlinks(target)
     if not any(SAVES.glob('*.savegame')): return None
     for name in ('world-policy','launcher.toml'):
         if not (DATA/name).is_file(): raise ValueError('Cannot back up: '+name+' missing; run configure first')
+    # Never publish (and prune older backups for) an archive restore would
+    # refuse: the marker must be valid and agree with the configured IP.
+    if not SETTINGS.is_file(): raise ValueError('Cannot back up: AstroServerSettings.ini missing; run configure first')
+    require_ip(read_ini(SETTINGS,SECTION,'PublicIP'),network_mode())
     for p in SAVED.rglob('*'):
         if p.is_symlink() or not (p.is_file() or p.is_dir()): raise ValueError('Unsafe backup member')
     stamp=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -468,10 +511,11 @@ def backup(reason='offline',keep=7):
     try:
         with tarfile.open(partial,'w:gz',dereference=True) as t:
             t.add(SAVED,arcname='Saved');t.add(DATA/'world-policy',arcname='world-policy');t.add(DATA/'launcher.toml',arcname='launcher.toml')
+            if (DATA/'network-mode').is_file(): t.add(DATA/'network-mode',arcname='network-mode')
         with tarfile.open(partial,'r:gz') as t:
             for m in t:
                 parts=Path(m.name).parts
-                if not parts or parts[0] not in ('Saved','world-policy','launcher.toml') or not (m.isfile() or m.isdir()):
+                if not parts or parts[0] not in ('Saved','world-policy','launcher.toml','network-mode') or not (m.isfile() or m.isdir()):
                     raise ValueError('Backup verification failed: unrestorable member '+m.name)
                 if m.isfile():
                     with t.extractfile(m) as fp:
@@ -510,6 +554,7 @@ RCON_RECONNECT_GRACE=15  # seconds a dropped console may take to reconnect durin
 def doctor():
     name=preflight(False,promote=False)
     print('Configuration, directories and selected save policy: OK; world:',name)
+    mode=network_mode();print('Network mode:',mode,'; PublicIP:',read_ini(SETTINGS,SECTION,'PublicIP'))
     for proto,port in (('udp',GAME_PORT),('tcp',CONSOLE_PORT)):
         try:
             rows=[line for name in (proto,proto+'6') if Path('/proc/net/'+name).exists() for line in Path('/proc/net/'+name).read_text().splitlines()[1:]]
@@ -522,13 +567,13 @@ def doctor():
     if DATA.stat().st_mode & 0o077: print('Warning: data directory is group/other accessible; expected mode 0700')
     for name,allowed in (('last-exit',{'graceful','unverified'}),('last-save',{'observed','unverified'}),('registered',{'startup registration observed'})):
         print(name,read_marker(name,allowed) or 'not observed')
-    print('Registration marker is startup observation only; verify live connections from LAN and WAN.')
+    print('Startup marker is an observation only'+(' (local mode: console answered, PlayFab skipped; verify joining from the LAN by direct IP:port)' if mode=='local' else '; verify live connections from LAN and WAN')+'.')
 
 def restore(archive):
     """Restore only to an empty, offline instance, using the local backup format."""
-    for target in (SETTINGS,SAVES,DATA/'world-policy',DATA/'launcher.toml'):
+    for target in (SETTINGS,SAVES,DATA/'world-policy',DATA/'launcher.toml',DATA/'network-mode'):
         reject_symlinks(target)
-    if (DATA/'world-policy').exists() or SETTINGS.exists() or any(SAVES.glob('*.savegame')):
+    if (DATA/'world-policy').exists() or (DATA/'network-mode').exists() or SETTINGS.exists() or any(SAVES.glob('*.savegame')):
         raise ValueError('Restore requires a fresh data volume, never overwrite live data')
     directories()
     with tempfile.TemporaryDirectory(dir=DATA,prefix='restore-') as tmp:
@@ -540,7 +585,7 @@ def restore(archive):
                 count+=1
                 if count>100000: raise ValueError('Archive has too many members')
                 parts=Path(m.name).parts
-                if not parts or m.name.startswith('/') or '..' in parts or parts[0] not in ('Saved','world-policy','launcher.toml') or not (m.isfile() or m.isdir()) or parts in seen:
+                if not parts or m.name.startswith('/') or '..' in parts or parts[0] not in ('Saved','world-policy','launcher.toml','network-mode') or not (m.isfile() or m.isdir()) or parts in seen:
                     raise ValueError('Unsafe or duplicate archive member')
                 if parts[0]!='Saved' and (len(parts)!=1 or not m.isfile()): raise ValueError('Invalid archive metadata')
                 seen.add(parts);total+=m.size
@@ -549,7 +594,7 @@ def restore(archive):
         for name in ('world-policy','launcher.toml'):
             if not (stage/name).is_file(): raise ValueError('Backup lacks '+name)
         ini=stage/'Saved/Config/WindowsServer/AstroServerSettings.ini'
-        require_public(read_ini(ini,SECTION,'PublicIP')); name=safe_save(read_ini(ini,SECTION,'ActiveSaveFileDescriptiveName'))
+        require_ip(read_ini(ini,SECTION,'PublicIP'),network_mode(stage)); name=safe_save(read_ini(ini,SECTION,'ActiveSaveFileDescriptiveName'))
         mode=read_small(stage/'world-policy',64).decode().strip()
         if mode not in ('existing','new'):raise ValueError('Invalid backup policy')
         if not any(valid_save_filename(f.name,name) and f.stat().st_size>0 for f in (stage/'Saved/SaveGames').glob('*.savegame')):raise ValueError('Backup lacks active world')
@@ -562,11 +607,13 @@ def restore(archive):
             entry.chmod(0o700 if entry.is_dir() else 0o600)
         # Move the empty tree aside. Roll back ordinary I/O errors; a host crash
         # during commit still requires inspection of the retained staging/old tree.
-        old=stage/'old-empty-saved';published=False;launcher_published=False
+        old=stage/'old-empty-saved';published=False;launcher_published=False;mode_published=False
         os.replace(SAVED,old)
         try:
             os.replace(stage/'Saved',SAVED);published=True
             os.replace(stage/'launcher.toml',DATA/'launcher.toml');launcher_published=True
+            if (stage/'network-mode').is_file():
+                os.replace(stage/'network-mode',DATA/'network-mode');mode_published=True
             atomic(DATA/'world-policy','existing\n')
             # Stale update state from a previous life must not block the
             # restored world or skip its first pre-update backup. The
@@ -577,6 +624,7 @@ def restore(archive):
                 else: marker.unlink(missing_ok=True)
         except BaseException:
             (DATA/'world-policy').unlink(missing_ok=True)
+            if mode_published: (DATA/'network-mode').unlink(missing_ok=True)
             if launcher_published: (DATA/'launcher.toml').unlink(missing_ok=True)
             if published: os.replace(SAVED,stage/'Saved')
             os.replace(old,SAVED)

@@ -129,7 +129,8 @@ def console(command, path=None, timeout=75):
 
 def netcheck(wait=3.0):
     """Offline: does a packet sent to PublicIP:7777 come back to this host (port forward + NAT loopback)?"""
-    ip = p.require_public(p.read_ini(p.SETTINGS, p.SECTION, 'PublicIP'))
+    mode = p.network_mode()
+    ip = p.require_ip(p.read_ini(p.SETTINGS, p.SECTION, 'PublicIP'), mode)
     token = secrets.token_bytes(16)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rx, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
         try: rx.bind(('0.0.0.0', p.GAME_PORT))
@@ -141,11 +142,15 @@ def netcheck(wait=3.0):
             try:
                 data, _ = rx.recvfrom(64)
                 if data == token:
-                    print(f'OK: a UDP packet sent to {ip}:{p.GAME_PORT} came back to this server (port forwarding and NAT loopback work).')
+                    print(f'OK: a UDP packet sent to {ip}:{p.GAME_PORT} came back to this server'+(' (local mode: this only proves the LAN address reaches this host; test joining from another LAN client).' if mode=='local' else ' (port forwarding and NAT loopback work).'))
                     return 0
             except socket.timeout: pass
-    print(f'No packet came back from {ip}:{p.GAME_PORT}. Either the router does not forward UDP 7777 here, or it has no NAT loopback '
-          '(then players on your own LAN must use the LAN address). Test from outside your network to tell which.')
+    if mode=='local':
+        print(f'No packet came back from {ip}:{p.GAME_PORT}. In local mode the configured LAN IPv4 must be an address of this host/container; '
+              'check the CT/container address and that UDP 7777 is allowed from the LAN.')
+    else:
+        print(f'No packet came back from {ip}:{p.GAME_PORT}. Either the router does not forward UDP 7777 here, or it has no NAT loopback '
+              '(then players on your own LAN must use the LAN address). Test from outside your network to tell which.')
     return 1
 
 
@@ -169,7 +174,7 @@ def main():
     if (os.getuid(),os.getgid(),os.geteuid(),os.getegid()) != (10000,10000,10000,10000) or any(g!=10000 for g in os.getgroups()):
         raise RuntimeError('Run only as UID/GID 10000 with no extra groups; check OCI USER and pct exec setpriv --clear-groups')
     a=argparse.ArgumentParser();sub=a.add_subparsers(dest='cmd',required=True)
-    c=sub.add_parser('configure');c.add_argument('--public-ip',required=True);c.add_argument('--owner',required=True);c.add_argument('--name',default='ASTRONEER-3');c.add_argument('--save',default='SAVE_1');c.add_argument('--new-world',action='store_true')
+    c=sub.add_parser('configure');c.add_argument('--public-ip',required=True);c.add_argument('--owner',required=True);c.add_argument('--name',default='ASTRONEER-3');c.add_argument('--save',default='SAVE_1');c.add_argument('--new-world',action='store_true');c.add_argument('--local',action='store_true',help='LAN-only mode: --public-ip is this host/container private LAN IPv4 (no port forwarding)')
     for cmd in ('run','update','backup','doctor','password','maintenance','netcheck'):sub.add_parser(cmd)
     k=sub.add_parser('console');k.add_argument('command',nargs='+')
     r=sub.add_parser('restore');r.add_argument('archive')
@@ -197,7 +202,7 @@ def main():
         if not password: raise ValueError('Server password not configured')
         print(password)
     elif args.cmd=='configure':
-        with p.lock():p.configure(args.public_ip,args.owner,args.name,args.save,args.new_world)
+        with p.lock():p.configure(args.public_ip,args.owner,args.name,args.save,args.new_world,args.local)
     elif args.cmd=='restore':
         with p.lock():p.restore(args.archive)
     elif args.cmd=='import':

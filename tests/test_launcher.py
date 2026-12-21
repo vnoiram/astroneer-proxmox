@@ -274,6 +274,33 @@ class RegistrationTest(LauncherBase):
         with patch.object(srv.stop,'wait',lambda t:False):
             with self.assertRaises(L.LaunchError): srv.ensure_ticket()
         self.assertEqual(self.mock.names().count('LoginWithCustomID'),L.LOGIN_TRIES)
+    def test_local_mode_skips_playfab_entirely(self):
+        p.configure('192.168.10.50','Owner','Srv','BASE',local=True)
+        settings=L.load_settings(p.DATA/'launcher.toml')
+        self.assertTrue(settings['local_mode']);self.assertEqual(settings['public_ip'],'192.168.10.50')
+        class Exploding:
+            def __getattr__(self,name): raise AssertionError('PlayFab must not be consulted in local mode: '+name)
+        srv=self.server(playfab=Exploding());srv.s=settings;srv.game_id='192.168.10.50:7777'
+        srv.ensure_ticket();self.assertEqual(srv.remove_stale_lobbies(),set())
+        srv.process=types.SimpleNamespace(poll=lambda:None)
+        srv.console=FakeConsole(self)
+        self.assertTrue(srv.wait_local_ready())
+        self.assertIsNone(srv.lobby)
+        srv.check_lobby();self.assertEqual(srv.unlisted_checks,0);self.assertIsNone(srv.lobby)
+        # Console never answering still fails startup (process alive alone is not ready).
+        srv.console=FakeConsole(self,connect=False)
+        with patch.object(L,'LOCAL_READY_TIMEOUT',.2):
+            self.assertFalse(srv.wait_local_ready())
+        # TCP connect alone (wrong password / another app on 1234) is not ready:
+        # statistics/players/games replies must actually come back.
+        class SilentConsole(FakeConsole):
+            def statistics(self): raise L.ConsoleError('closed')
+        srv.console=SilentConsole(self)
+        with patch.object(L,'LOCAL_READY_TIMEOUT',.2):
+            self.assertFalse(srv.wait_local_ready())
+        # No PlayFab object is even constructed in local mode.
+        bare=L.Server(settings,events=L.Events(),console=FakeConsole(self),wine='/bin/true',wineserver='/bin/true')
+        self.assertIsNone(bare.playfab)
     def test_lobby_check_reports_missing_once(self):
         srv=self.server(playfab=self.pf);srv.ensure_ticket();srv.lobby='MINE'
         srv.check_lobby();srv.last_lobby_check=None;srv.check_lobby()

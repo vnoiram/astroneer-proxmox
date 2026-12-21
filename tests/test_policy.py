@@ -14,6 +14,54 @@ class PolicyTest(unittest.TestCase):
         for ip in ('192.168.1.2','10.0.0.1','100.64.0.2','127.0.0.1','203.0.113.1','224.1.1.1','240.0.0.1','::1','example.com','8.8'):
             with self.subTest(ip=ip):self.assertFalse(p.public_ipv4(ip))
         self.assertTrue(p.public_ipv4('8.8.8.8'))
+    def test_lan_ipv4(self):
+        for ip in ('192.168.1.2','10.0.0.1','172.16.0.2','172.31.255.254'):
+            with self.subTest(ip=ip):self.assertTrue(p.lan_ipv4(ip))
+        for ip in ('172.32.0.1','100.64.0.2','127.0.0.1','169.254.1.1','8.8.8.8','203.0.113.1','224.1.1.1','::1','example.com'):
+            with self.subTest(ip=ip):self.assertFalse(p.lan_ipv4(ip))
+    def test_local_configure_and_preflight(self):
+        with self.assertRaises(ValueError):p.configure('192.168.10.50','Owner','Test','BASE')
+        p.configure('192.168.10.50','Owner','Test','BASE',local=True)
+        self.assertEqual(p.network_mode(),'local');self.assertEqual(p.preflight(False),'BASE')
+        self.assertEqual(p.read_ini(p.SETTINGS,p.SECTION,'PublicIP'),'192.168.10.50')
+        with self.assertRaises(ValueError):p.configure('8.8.8.8','Owner','Test','BASE',local=True)
+        with self.assertRaises(ValueError):p.configure('100.64.0.2','Owner','Test','BASE',local=True)
+        # Switching back to public mode rewrites the marker.
+        p.configure('8.8.8.8','Owner','Test','BASE')
+        self.assertEqual(p.network_mode(),'public');self.assertEqual(p.preflight(False),'BASE')
+    def test_local_marker_mismatch_and_tamper(self):
+        p.configure('192.168.10.50','Owner','Test','BASE',local=True)
+        (p.DATA/'network-mode').write_text('public\n')
+        with self.assertRaises(ValueError):p.preflight(False)
+        (p.DATA/'network-mode').write_text('bogus\n')
+        with self.assertRaises(ValueError):p.preflight(False)
+    def test_local_backup_restore_roundtrip(self):
+        p.configure('192.168.10.50','Owner','Test','BASE',local=True)
+        p.backup('offline');archive=next((p.DATA/'backups').glob('*.tar.gz'))
+        with tarfile.open(archive) as t:self.assertEqual(t.extractfile('network-mode').read().decode().strip(),'local')
+        with tempfile.TemporaryDirectory() as dest:
+            os.environ['ASTRO_DATA']=dest;importlib.reload(p)
+            p.restore(archive);self.assertEqual(p.network_mode(),'local');self.assertEqual(p.preflight(False),'BASE')
+    def test_marker_directory_and_hardlink_rejected(self):
+        p.configure('192.168.10.50','Owner','Test','BASE',local=True)
+        (p.DATA/'network-mode').unlink();(p.DATA/'network-mode').mkdir()
+        with self.assertRaises(ValueError):p.network_mode()
+        with self.assertRaises(ValueError):p.backup('offline')
+        (p.DATA/'network-mode').rmdir();(p.DATA/'other').write_text('local\n')
+        os.link(p.DATA/'other',p.DATA/'network-mode')
+        with self.assertRaises(ValueError):p.network_mode()
+    def test_backup_refuses_bogus_or_mismatched_marker(self):
+        p.configure('192.168.10.50','Owner','Test','BASE',local=True)
+        for content in ('bogus\n','public\n'):
+            (p.DATA/'network-mode').write_text(content)
+            with self.assertRaises(ValueError,msg=content):p.backup('offline')
+        self.assertEqual(list((p.DATA/'backups').glob('*.tar.gz')),[])
+    def test_ip_canonical_text_only(self):
+        for ip in (b'\xc0\xa8\x0a2',3232238130,'192.168.010.50',' 192.168.10.50'):
+            with self.subTest(ip=ip):self.assertFalse(p.lan_ipv4(ip))
+        with self.assertRaises(ValueError):p.require_ip('8.8.8.8','bogus')
+        for ip in ('172.15.0.1','172.32.0.1','100.127.0.1','169.254.0.1','127.0.0.1'):
+            with self.subTest(ip=ip):self.assertFalse(p.lan_ipv4(ip))
     def test_missing_empty(self):
         self.save.write_bytes(b'')
         with self.assertRaises(ValueError):self.cfg()

@@ -52,11 +52,11 @@ class Engines(unittest.TestCase):
 
     def test_docker_only_uses_skopeo_from_daemon(self):
         self.install('docker','skopeo');r=self.export();self.assert_ok(r);self.assertIn('(docker)',r.stdout)
-        (c,)=self.copy_call();self.assertEqual(c[:3],['skopeo','copy','docker-daemon:local/astroneer-upstream:0.14']);self.assertTrue(c[3].endswith('/out.tar:0.14'))
+        (c,)=self.copy_call();self.assertEqual(c[:3],['skopeo','copy','docker-daemon:local/astroneer-upstream:0.17']);self.assertTrue(c[3].endswith('/out.tar:0.17'))
     def test_podman_only_needs_no_skopeo(self):
         self.install('podman');r=self.export();self.assert_ok(r);self.assertIn('(podman)',r.stdout)
-        self.assertIn(['podman','image','inspect','--format','{{.Architecture}} {{.Config.User}} {{.Id}}','localhost/local/astroneer-upstream:0.14'],self.calls())
-        (c,)=self.copy_call();self.assertEqual(c[:6],['podman','image','push','--quiet','--format','oci']);self.assertEqual(c[6],ID);self.assertTrue(c[7].startswith('oci-archive:') and c[7].endswith('/out.tar:0.14'))
+        self.assertIn(['podman','image','inspect','--format','{{.Architecture}} {{.Config.User}} {{.Id}}','localhost/local/astroneer-upstream:0.17'],self.calls())
+        (c,)=self.copy_call();self.assertEqual(c[:6],['podman','image','push','--quiet','--format','oci']);self.assertEqual(c[6],ID);self.assertTrue(c[7].startswith('oci-archive:') and c[7].endswith('/out.tar:0.17'))
     def test_both_installed_daemon_decides(self):
         self.install('docker','podman','skopeo')
         self.assertIn('(docker)',self.export('a.tar').stdout)
@@ -104,7 +104,7 @@ class Engines(unittest.TestCase):
         return [c for c in self.calls() if c[1:2]==['build']]
     def test_build_podman_keeps_docker_format(self):
         self.install('podman');r=self.run_script('build-image.sh');self.assertEqual(r.returncode,0,r.stderr)
-        (c,)=self.builds();self.assertEqual(c,['podman','build','--pull=always','--format','docker','--no-hosts','--platform','linux/amd64','--build-arg','BASE_IMAGE=docker.io/library/debian:trixie-slim','-t','local/astroneer-upstream:0.14','.'])
+        (c,)=self.builds();self.assertEqual(c,['podman','build','--pull=always','--format','docker','--no-hosts','--platform','linux/amd64','--build-arg','BASE_IMAGE=docker.io/library/debian:trixie-slim','-t','local/astroneer-upstream:0.17','.'])
     def test_build_podman_qualifies_short_base_names(self):
         self.install('podman');sha='0123456789abcdef'*4
         for given,used in (('debian:trixie-slim@sha256:'+sha,'docker.io/library/debian:trixie-slim@sha256:'+sha),('quay.io/x/debian:13','quay.io/x/debian:13'),('docker.io/library/debian:trixie','docker.io/library/debian:trixie')):
@@ -119,7 +119,7 @@ class Engines(unittest.TestCase):
     def test_build_docker_and_args(self):
         self.install('docker');sha='0123456789abcdef'*4
         r=self.run_script('build-image.sh',BASE_IMAGE='debian:trixie-slim@sha256:'+sha,WINE_VERSION='10.0.0.0~trixie-1',STEAMCMD_SHA256=sha);self.assertEqual(r.returncode,0,r.stderr)
-        (c,)=self.builds();self.assertEqual(c,['docker','build','--pull','--platform','linux/amd64','--build-arg','BASE_IMAGE=debian:trixie-slim@sha256:'+sha,'--build-arg','WINE_VERSION=10.0.0.0~trixie-1','--build-arg','STEAMCMD_SHA256='+sha,'-t','local/astroneer-upstream:0.14','.'])
+        (c,)=self.builds();self.assertEqual(c,['docker','build','--pull','--platform','linux/amd64','--build-arg','BASE_IMAGE=debian:trixie-slim@sha256:'+sha,'--build-arg','WINE_VERSION=10.0.0.0~trixie-1','--build-arg','STEAMCMD_SHA256='+sha,'-t','local/astroneer-upstream:0.17','.'])
     def test_build_rejects_bad_values_before_building(self):
         self.install('docker','podman')
         for key,value in (('STEAMCMD_SHA256','abc'),('STEAMCMD_SHA256','g'*64),('BASE_IMAGE','debian trixie'),('BASE_IMAGE','debian:trixie\nslim'),('BASE_IMAGE','-debian'),('WINE_VERSION','10;id'),('ASTRO_ENGINE','nerdctl')):

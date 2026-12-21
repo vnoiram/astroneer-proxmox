@@ -209,12 +209,12 @@ class Serve(LauncherBase):
 class NetCheck(LauncherBase):
     def test_loopback_packet_seen(self):
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s: s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-        with patch.object(R,'p',p), patch.object(p,'GAME_PORT',port), patch.object(p,'require_public',lambda ip:'127.0.0.1'):
+        with patch.object(R,'p',p), patch.object(p,'GAME_PORT',port), patch.object(p,'require_ip',lambda ip,mode=None:'127.0.0.1'):
             self.assertEqual(R.netcheck(wait=2),0)
     def test_port_in_use(self):
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
             s.bind(('0.0.0.0',0));port=s.getsockname()[1]
-            with patch.object(R,'p',p), patch.object(p,'GAME_PORT',port), patch.object(p,'require_public',lambda ip:'127.0.0.1'):
+            with patch.object(R,'p',p), patch.object(p,'GAME_PORT',port), patch.object(p,'require_ip',lambda ip,mode=None:'127.0.0.1'):
                 with self.assertRaises(RuntimeError): R.netcheck(wait=1)
 
 if __name__=='__main__':unittest.main()

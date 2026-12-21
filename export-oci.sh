@@ -6,10 +6,10 @@
 # Podman (rootless or root): checked and copied with Podman itself; skopeo is not needed.
 set -eu
 umask 077
-image=local/astroneer-upstream:0.14
-tag=0.14
+image=local/astroneer-upstream:0.17
+tag=0.17
 [ $# -le 1 ] || { echo 'Usage: export-oci.sh [output.tar]' >&2; exit 1; }
-out=${1:-astroneer-upstream-0.14.oci.tar}
+out=${1:-astroneer-upstream-0.17.oci.tar}
 case "$out" in *.tar) ;; *) echo 'Output must end with .tar' >&2; exit 1;; esac
 case "$out" in *:*|*'
 '*) echo 'Unsupported output path' >&2; exit 1;; esac

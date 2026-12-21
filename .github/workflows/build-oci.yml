@@ -1,4 +1,4 @@
-# Builds local/astroneer-upstream:0.14 on a GitHub-hosted runner and keeps the
+# Builds local/astroneer-upstream:0.17 on a GitHub-hosted runner and keeps the
 # Proxmox OCI archive (.oci.tar) and its .sha256 as a downloadable artifact.
 # Manual start only (Actions tab > build-oci > Run workflow). No secrets, no
 # registry login, nothing is published. See README §1.2.
@@ -83,18 +83,18 @@ jobs:
         if: ${{ inputs.run_image_tests }}
         run: |
           "$ASTRO_ENGINE" run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests \
-            local/astroneer-upstream:0.14 -m unittest -v test_run
+            local/astroneer-upstream:0.17 -m unittest -v test_run
 
       - name: Export OCI archive
         run: |
           mkdir -m 0700 out
-          sh export-oci.sh out/astroneer-upstream-0.14.oci.tar
+          sh export-oci.sh out/astroneer-upstream-0.17.oci.tar
           chmod 0644 out/*
-          (cd out && sha256sum -c astroneer-upstream-0.14.oci.tar.sha256)
+          (cd out && sha256sum -c astroneer-upstream-0.17.oci.tar.sha256)
           {
-            echo "### astroneer-upstream 0.14 ($ASTRO_ENGINE)"
+            echo "### astroneer-upstream 0.17 ($ASTRO_ENGINE)"
             echo '```'
-            cat out/astroneer-upstream-0.14.oci.tar.sha256
+            cat out/astroneer-upstream-0.17.oci.tar.sha256
             ls -l out
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -102,7 +102,7 @@ jobs:
       - name: Upload artifact (actions/upload-artifact v7.0.2)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: astroneer-upstream-0.14-oci-${{ inputs.engine }}
+          name: astroneer-upstream-0.17-oci-${{ inputs.engine }}
           path: out/
           if-no-files-found: error
           retention-days: ${{ env.RETENTION_DAYS }}
