@@ -69,16 +69,24 @@ def main():
         override=any((ROOT/name).exists() for name in ('docker-compose.override.yml','docker-compose.override.yaml','compose.override.yml','compose.override.yaml'))
         check('Compose restricted configuration',set(services)=={'astroneer'} and set(service.get('environment') or {})<={'TZ'} and not override and not ({'include','extends'}&set(document)) and set(service)<=allowed and set((service.get('build') or {}))<={'context','args'} and service.get('ports')==['7777:7777/udp'] and service.get('cap_drop')==['ALL'] and service.get('security_opt')==['no-new-privileges:true'] and service.get('volumes')==['./data:/data'] and service.get('user')=='10000:10000' and service.get('pull_policy')=='never' and service.get('read_only') is True)
     except ImportError:check('Compose YAML',False,'PyYAML missing: use official Docker Compose config instead')
+    workflow=ROOT/'.github'/'workflows'/'build-oci.yml'
+    try:
+        import yaml
+        text=workflow.read_text();flow=yaml.safe_load(text);jobs=flow.get('jobs') or {}
+        steps=[s for job in jobs.values() for s in job.get('steps') or []]
+        uses=[s['uses'] for s in steps if 'uses' in s]
+        check('GitHub workflow restricted',list(flow.get(True) or flow.get('on') or {})==['workflow_dispatch'] and flow.get('permissions')=={'contents':'read'} and not any('permissions' in job for job in jobs.values()) and bool(uses) and all(re.fullmatch(r'actions/(?:checkout|upload-artifact)@[0-9a-f]{40}',u) for u in uses) and 'secrets.' not in text and not any('${{' in s.get('run','') for s in steps),f'{len(steps)} steps, {len(uses)} pinned actions')
+    except ImportError:check('GitHub workflow',False,'PyYAML missing')
     # Deliberately narrow patterns; not a replacement for Gitleaks entropy/rule database.
     pats=[r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',r'\b(?:ghp_|github_pat_|AKIA|ASIA)[A-Za-z0-9_]{16,}\b',r'https://(?:discord(?:app)?\.com)/api/webhooks/\d+/[\w-]+']
     secret_hits=[]
-    for f in [*sources,ROOT/'Dockerfile',ROOT/'compose.yml',ROOT/'export-oci.sh',*ROOT.glob('*.md')]:
+    for f in [*sources,ROOT/'Dockerfile',ROOT/'compose.yml',*ROOT.glob('*.sh'),*ROOT.glob('.github/workflows/*.yml'),*ROOT.glob('*.md')]:
         if any(re.search(p,f.read_text()) for p in pats):secret_hits.append(str(f.relative_to(ROOT)))
     check('Narrow secret-pattern sweep',not secret_hits,str(secret_hits or 'no matches (not comprehensive)'))
     ignore=[line.strip() for line in (ROOT/'.dockerignore').read_text().splitlines() if line.strip() and not line.lstrip().startswith('#')]
     expected=['*','!Dockerfile','!local/','!local/*.py','**/__pycache__','**/*.pyc']
     check('Data excluded from build context',ignore==expected,'exact allowlist' if ignore==expected else 'unexpected .dockerignore: '+str(ignore))
-    print('NOT_RUN: real image/CVE/SBOM, full secrets rules, Docker/PVE official checks')
+    print('NOT_RUN: real image/CVE/SBOM, full secrets rules, Docker/Podman/PVE official checks, GitHub Actions run (actionlint/zizmor)')
     return 1 if any(status!='PASS' for _,status,_ in results) else 0
 
 if __name__=='__main__':sys.exit(main())

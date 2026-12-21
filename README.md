@@ -6,7 +6,7 @@
 
 ## 0. 事前確認
 
-- Proxmox: OCI Application Containerを利用できるVE 9.1以降、かつpve-container 6.1.0以上（OCI USER反映の最低条件、最新版の適用可能なセキュリティ修正を推奨）。まず隔離したDebian VM上のDockerでテストする。VE本体にDockerを入れない。OCI機能はTechnology Previewのため、問題があればDebian VM＋同じComposeを本番にできる。
+- Proxmox: OCI Application Containerを利用できるVE 9.1以降、かつpve-container 6.1.0以上（OCI USER反映の最低条件、最新版の適用可能なセキュリティ修正を推奨）。まず隔離したDebian VM上のDocker（またはPodman）でテストする。VE本体にDockerやPodmanを入れない。OCI機能はTechnology Previewのため、問題があればDebian VM＋同じComposeを本番にできる。
 - VM/CTの目安: 4 vCPU、6 GiB RAM（余裕があれば8 GiB）、1 GiB swap、OCI rootfs 12 GiB以上、/data 32 GiB以上。実ワールドにより増やす。ゲーム本体＋SteamCMD＋Wine prefix＋バックアップ＋更新時作業容量を考慮。空き5 GiBチェックは最低限であり、必要容量の保証ではない。
 - グローバルIPv4を手動で調べる。ルーターのWAN IPv4と外部から見えるIPの一致、UDP 7777の転送可否、MAP-E割当ポート、DS-Lite、CGNAT、二重NAT、NATループバックを確認。私用IPや100.74/10は指定不可。固定ポート7777が利用できない回線では本版をそのまま使えない。
 - Steam版を3人とも利用する前提。非公式自宅サーバーへのXbox/MS Store等の対応は別途確認。自分だけが使用権を持つIP:7777を使う。ランチャーは起動時に同一エンドポイントの古いPlayFabロビーを登録解除するため、別サーバーと同時に使わない。
@@ -14,7 +14,7 @@
 
 ## 1. 自前イメージを構築
 
-Debian 13等の検証VMでDocker EngineとCompose v2、Python 3.12以上、python3-yaml（audit/precheck.py用）、skopeoを準備（Docker公式インストール手順またはディストリビューション公式パッケージ）。展開した本ディレクトリで:
+Debian 13等の検証VMでDocker EngineとCompose v2、Python 3.12以上、python3-yaml（audit/precheck.py用）、skopeoを準備（Docker公式インストール手順またはディストリビューション公式パッケージ）。Dockerを入れない場合は §1.1 のPodman、手元でビルドしない場合は §1.2 のGitHub Actionsを使う。展開した本ディレクトリで:
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -27,6 +27,40 @@ docker compose build --pull
 ```bash
 docker run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests local/astroneer-upstream:0.14 -m unittest -v test_run
 ```
+
+### 1.1 Podmanでビルドする（Dockerの代わり）
+
+Podman（rootlessでよい）、Python 3.12以上、python3-yaml を準備する。skopeoとComposeは不要。Ubuntu 24.04公式パッケージのPodman 4.9.3で確認した。ビルドと書き出しは同じユーザーで行う（rootlessのイメージはそのユーザーにしか見えない）。
+
+```bash
+python3 -m unittest discover -s tests -v
+# 任意の固定値は環境変数で渡す（build-image.shは.envを読まない）:
+#   BASE_IMAGE=debian:trixie-slim@sha256:... WINE_VERSION=... STEAMCMD_SHA256=... ASTRO_ENGINE=podman sh build-image.sh
+ASTRO_ENGINE=podman sh build-image.sh
+podman run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests local/astroneer-upstream:0.14 -m unittest -v test_run
+ASTRO_ENGINE=podman sh export-oci.sh
+```
+
+- `build-image.sh` は `podman build --format docker --no-hosts` で作る。Podman既定のOCI形式ではDockerfileの `SHELL`（bash＋pipefail）が無視されて `/bin/sh` で実行されるため（実際に確かめた）。`--no-hosts` を付けないと、Podmanはイメージに空の `/etc/hosts` を残す（付けるとDebian標準の localhost だけの `/etc/hosts` が入る。Docker版には `/etc/hosts` 自体が入らない。ランチャーは管理コンソールへ `127.0.0.1` で直接つなぐ。この差でゲームの動きが変わらないかは実機で確かめていない）。同じDockerfileをDockerとPodmanでビルドして書き出し、この `/etc/hosts` 以外は、設定（USER、ENTRYPOINT、環境変数、停止シグナル、ポート）と約2万3千個の全ファイルの所有者・権限が一致することを確かめた。書き出す `.oci.tar` はどちらも同じOCI形式（gzipレイヤー、タグ `0.14`）。
+- Podmanでは、`BASE_IMAGE` に `debian:trixie-slim` のような短い名前を渡すと `docker.io/library/` を補って使う（Podmanの設定によっては短い名前を受け付けないため）。
+- `ASTRO_ENGINE` を省くと、Dockerが入っていればDocker（Podmanも入っているときはDockerのデーモンが応答する場合だけ）、なければPodmanを使う。podman-dockerパッケージの `docker` コマンドはPodmanとして扱う。
+- SELinuxが有効なホスト（Fedora等）では、テストの `-v` を `"$PWD:/src:ro,Z"` にする必要がある場合がある。
+- §2以降の `docker compose` による運用はDocker前提で、Podman（podman compose等）では検証していない。Proxmoxへ移すだけなら手元でゲームを動かす必要はなく、既存のセーブは [PROXMOX.md §4.1](PROXMOX.md#41-既存データをctに置いて直接始めるdockerを経由しない) の手順でCTへ直接入れられる。
+
+### 1.2 GitHub Actionsでビルドする（手元にDocker/Podmanが無い場合）
+
+`.github/workflows/build-oci.yml` を同梱している。GitHubのランナー（ubuntu-24.04、amd64）で、ホスト側テスト・precheck・ビルド・イメージ内テスト（任意）・書き出し・`sha256sum -c` を行い、`.oci.tar` と `.sha256` をArtifactとして残す。
+
+1. 自分のGitHubリポジトリ（非公開でよい）を作り、展開したこのフォルダの中身を、`.github/` がリポジトリの最上位に来るように置いてpushする。`data/`、`.env`、セーブは入れない（`.gitignore` で除外済み。pushする前に `git status` で確認する）。
+2. リポジトリの Actions タブ → build-oci → Run workflow。engine（docker / podman）、任意の BASE_IMAGE・WINE_VERSION・STEAMCMD_SHA256、イメージ内テストの有無、保存日数（1〜90日、既定7日）を選ぶ。
+3. 実行が成功したら、実行結果ページの Artifacts から `astroneer-upstream-0.14-oci-docker`（podmanを選んだ場合は `-podman`）をダウンロードして展開し、`sha256sum -c astroneer-upstream-0.14.oci.tar.sha256` を確認する。実行結果の Summary にも同じSHA256が出る。
+4. 以降は [PROXMOX.md §2](PROXMOX.md#2-ociの準備とct作成) のとおりPVEへ転送し、PVE上でもSHA256を再確認する。
+
+- 手動実行のみ（pushなどでは動かない）。権限は `contents: read` だけで、シークレット、レジストリへのログイン、イメージの公開は無い。actionsはコミットSHAで固定している（actions/checkout v7.0.1、actions/upload-artifact v7.0.2）。更新するときは公式リポジトリでSHAを確かめて差し替える。
+- `.oci.tar` は約930 MiB（手元のPodmanビルドで実測。Wineやパッケージの版で変わる）。Artifactの保存容量と、非公開リポジトリのActions利用時間はGitHubのプランの枠から引かれるので、保存日数を短くするか、ダウンロード後にArtifactを削除する。公開リポジトリにすると他の人もArtifactを取得できる（ゲーム本体と秘密情報は含まない）。
+- `.sha256` は同じランナーが作るため、転送中の破損は分かるが、作った人や中身の正しさの証明にはならない。
+- ベースイメージはDocker Hubから取得する。取得回数の制限で失敗したときは、時間を置いて再実行する。
+- イメージ内テストは模擬ゲーム・模擬PlayFabを使う。本物のゲームの起動・接続は確認しないため、§6の受入ゲートはCTまたは手元で別に行う。
 
 ## 2. データ準備・設定・初回起動
 
@@ -179,7 +213,7 @@ Proxmoxでは環境変数を足さず、`TimeZone` を使う。
 
 `Astro/Saved/Logs` の現在の起動分に `IpNetDriver listening on port 7777` に相当するログがあるか確認。古いログは根拠にしない。ローカルUDP待受、PlayFab登録、別回線からの実ゲーム接続は別々の確認項目。ログの存在だけでオンラインと判定しない。ログには秘密情報が含まれうるので公開しない。
 
-## 5. OCIをProxmoxへ移行（Docker受入試験後のみ）
+## 5. OCIをProxmoxへ移行（受入試験後のみ）
 
 専用の **[PROXMOX.md](PROXMOX.md)** を使用する。既存のワールドは、DockerでのバックアップをCTで `restore` する方法（§4）と、移行元のファイルをCTに直接置いて取り込む方法（§4.1）のどちらでもよい。v0.6以前のProxmox手順は使わない。CTのUSER、PID 1、/dataマウント、停止時間、管理ユーザーの環境、RCON遮断、バックアップと別CT復元を個別に試験する。付属の `proxmox/check.py` は読み取り専用の補助チェック。実ネットワークやゲームの正常性を証明するものではない。
 
@@ -214,7 +248,7 @@ CT起動前にPVEホストで `python3 proxmox/check.py 150` を実行（150は�
 ## 6. 受入ゲート（全項目が通るまで本番扱いしない）
 
 1. 実ゲームの管理コンソールで、参加中のプレイヤーに対する `list`・`kick` の応答がランチャーの想定どおりか（応答文が違う場合はログに「unexpected reply」と出る）。参加者がいる間に定期再起動が延期されるか。
-2. Dockerビルド・パッケージ/脆弱性確認・非rootで動作。暗号化対応Wine/GnuTLSを検証。
+2. Docker/Podmanビルド・パッケージ/脆弱性確認・非rootで動作。暗号化対応Wine/GnuTLSを検証。
 3. 初回取得、SteamCMD更新、更新不要、故意の更新失敗と明示再試行。
 4. PlayFabで新規ロビー登録、RCON、3人参加・離脱・再参加、LAN/WAN別。古い登録の残存・復旧は自己所有のエンドポイントでのみ確認。
 5. オリジナルのコピーで建物・アイテム・各プレイヤーの進行を確認。セーブ・正常停止・再起動・別領域復元。実ゲームの保存フォーマット/文字コードを確認。
@@ -247,4 +281,4 @@ python3 audit/official_audit.py image --project . --out ../audit-image-v14
 
 本番ビルド前は `.env` にレビュー済みDebian公式Digest、Wineパッケージバージョン、信頼できる経路で確認したSteamCMD SHA256を設定することを推奨する。初回検証のため既定値は維持したが、未設定は安全性監査の残存課題である。自分で取得した同じファイルのSHA256をそのまま信頼しても真正性の証明にはならない。aptの全依存固定は未完（pipは使用しない）。
 
-OCIエクスポートはGNU coreutils（`ln -T`）とハードリンクをサポートするローカルファイルシステム上で実行する。既存出力は上書きしない。`.tar` と `.sha256` が両方存在し、終了コード0かつ `sha256sum -c` が成功した場合にのみProxmoxへ転送する。二つのファイルを一括原子的に公開するわけではない。
+OCIエクスポートはGNU coreutils（`ln -T`）とハードリンクをサポートするローカルファイルシステム上で実行する。Dockerからはskopeoで、Podmanからは `podman image push` で書き出し、どちらもアーキテクチャamd64とユーザー10000:10000を確かめてから行う（Podmanは確かめたイメージIDをそのまま書き出す）。`official_audit.py image` はDockerのイメージだけを対象にしている。既存出力は上書きしない。`.tar` と `.sha256` が両方存在し、終了コード0かつ `sha256sum -c` が成功した場合にのみProxmoxへ転送する。二つのファイルを一括原子的に公開するわけではない。

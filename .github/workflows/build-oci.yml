@@ -1,0 +1,109 @@
+# Builds local/astroneer-upstream:0.14 on a GitHub-hosted runner and keeps the
+# Proxmox OCI archive (.oci.tar) and its .sha256 as a downloadable artifact.
+# Manual start only (Actions tab > build-oci > Run workflow). No secrets, no
+# registry login, nothing is published. See README §1.2.
+name: build-oci
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: Container engine used for build and export
+        type: choice
+        options: [docker, podman]
+        default: docker
+      base_image:
+        description: Optional BASE_IMAGE, e.g. debian:trixie-slim@sha256:...
+        type: string
+        default: ''
+      wine_version:
+        description: Optional WINE_VERSION (WineHQ package version)
+        type: string
+        default: ''
+      steamcmd_sha256:
+        description: Optional STEAMCMD_SHA256 (64 hex characters)
+        type: string
+        default: ''
+      run_image_tests:
+        description: Run tests/test_run.py inside the built image (a few minutes)
+        type: boolean
+        default: true
+      retention_days:
+        description: Days to keep the artifact (1-90)
+        type: number
+        default: 7
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-oci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ASTRO_ENGINE: ${{ inputs.engine }}
+      BASE_IMAGE: ${{ inputs.base_image }}
+      WINE_VERSION: ${{ inputs.wine_version }}
+      STEAMCMD_SHA256: ${{ inputs.steamcmd_sha256 }}
+      RETENTION_DAYS: ${{ inputs.retention_days }}
+    steps:
+      - name: Check out (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check inputs
+        run: |
+          case "$ASTRO_ENGINE" in docker|podman) ;; *) echo "engine must be docker or podman"; exit 1;; esac
+          case "$RETENTION_DAYS" in ''|*[!0-9]*) echo "retention_days must be a whole number"; exit 1;; esac
+          if [ "$RETENTION_DAYS" -lt 1 ] || [ "$RETENTION_DAYS" -gt 90 ]; then echo "retention_days must be 1-90"; exit 1; fi
+          echo "RETENTION_DAYS=$RETENTION_DAYS" >> "$GITHUB_ENV"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml skopeo podman
+          docker version
+          podman --version
+          skopeo --version
+
+      - name: Unit tests and precheck
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 audit/precheck.py
+
+      - name: Build image
+        run: sh build-image.sh
+
+      - name: Tests inside the image
+        if: ${{ inputs.run_image_tests }}
+        run: |
+          "$ASTRO_ENGINE" run --rm --user 0 --entrypoint python3 -v "$PWD:/src:ro" -w /src/tests \
+            local/astroneer-upstream:0.14 -m unittest -v test_run
+
+      - name: Export OCI archive
+        run: |
+          mkdir -m 0700 out
+          sh export-oci.sh out/astroneer-upstream-0.14.oci.tar
+          chmod 0644 out/*
+          (cd out && sha256sum -c astroneer-upstream-0.14.oci.tar.sha256)
+          {
+            echo "### astroneer-upstream 0.14 ($ASTRO_ENGINE)"
+            echo '```'
+            cat out/astroneer-upstream-0.14.oci.tar.sha256
+            ls -l out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact (actions/upload-artifact v7.0.2)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: astroneer-upstream-0.14-oci-${{ inputs.engine }}
+          path: out/
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0

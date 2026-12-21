@@ -53,7 +53,7 @@ def main():
         # Restrict source scans to the code/build inputs, not data, .env, saves or logs.
         with tempfile.TemporaryDirectory(prefix='astro-audit-') as temp:
             stage=Path(temp)
-            names=['Dockerfile','compose.yml','export-oci.sh','.dockerignore','.gitleaks.toml','.trivyignore.yaml','local','proxmox','tests','audit']
+            names=['Dockerfile','compose.yml','export-oci.sh','build-image.sh','.github','.dockerignore','.gitleaks.toml','.trivyignore.yaml','local','proxmox','tests','audit']
             for name in names:
                 src=project/name
                 if not src.exists(): continue

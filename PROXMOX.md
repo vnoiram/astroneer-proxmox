@@ -1,6 +1,6 @@
 # Proxmox OCI専用手順・レビュー v0.14（検証候補）
 
-v0.6のレビュー結果に基づく改訂。v0.14でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施（§4.1の手順は、空の /data を持つCTを模したDockerコンテナで、pct exec 相当の環境を空にした実行により本物のゲームで確認した）。READMEのDocker側受入試験を先に完了すること。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
+v0.6のレビュー結果に基づく改訂。v0.14でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施（§4.1の手順は、空の /data を持つCTを模したDockerコンテナで、pct exec 相当の環境を空にした実行により本物のゲームで確認した）。READMEのDocker側受入試験を先に行うことを推奨する。Dockerを使わない場合（PodmanやGitHub Actionsでビルド）は、イメージ内テスト（模擬ゲーム）までを済ませ、実ゲームでの確認はCTで行う（README §1.1、§1.2）。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
 
 ## 1. PVEバージョンと構成の判定
 
@@ -8,7 +8,7 @@ PVEノード上で `pveversion -v`、`dpkg-query -W pve-container`、`uname -m` 
 
 ## 2. OCIの準備とCT作成
 
-Dockerで実ビルド・接続・停止・復元を確認してから `sh export-oci.sh`。生成ファイルをPVEへ転送し、PVE上でSHA256を再確認。Templateストレージに `.oci.tar` をアップロード（Docker save形式ではなくOCI archive）。`pveam list local`で識別子を確認。Create CTを使用、開始しない。
+Docker（README §1）でビルドして接続・停止・復元を確認するか、Podman（README §1.1）でビルドしてイメージ内テストを通してから `sh export-oci.sh`（エンジンは自動判別。明示するなら `ASTRO_ENGINE=podman sh export-oci.sh`）。GitHub Actionsでビルドした場合は、ダウンロードしたArtifactの `.oci.tar` と `.sha256` をそのまま使う（README §1.2）。生成ファイルをPVEへ転送し、PVE上でSHA256を再確認。Templateストレージに `.oci.tar` をアップロード（Docker save形式ではなくOCI archive）。`pveam list local`で識別子を確認。Create CTを使用、開始しない。
 
 - Unprivileged=1、4 cores、memory=6144 MiB、swap=1024 MiB、rootfs 12 GiB以上。`mp0` はPVE管理ストレージで `/data`、32 GiB以上、backup=1、rw。別ファイルシステムとしてマウント。ホストbind、NFS/SMBの直接マウント、独自idmapは今回の検証範囲外。
 - net0のみ、host-managed=1、firewall=1、固定IPv4/CIDR＋gateway、DNS設定確認。Debian slimにはsystemdや独自のネットワーク管理がない。不要なIPv6公開・追加NICは作らない。
@@ -215,7 +215,7 @@ PBS/NASをバックアップの保存先にすることと、ゲームの実行�
 | PVE-12 | ライブ移行/HA | 本版では対象外。必要なら別途試験 |
 | PVE-13 | §4.1の直接取り込み（pct push と import） | 所有者10000・0600で届き、ServerGuidと区分が残り、起動・正常停止できる |
 
-`check.py`はPVE-01/02/03/05/08の一部を確認するだけ。実機でPASSした項目はまだない。
+Docker・Podman・GitHub Actionsで作ったアーカイブは中身が完全には同じではない（README §1.1）ので、PVE-01以降は実際に使うアーカイブで行う。`check.py`はPVE-01/02/03/05/08の一部を確認するだけ。実機でPASSした項目はまだない。
 
 ## 8. 根拠
 
