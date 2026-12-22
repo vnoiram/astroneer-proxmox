@@ -1,6 +1,6 @@
 services:
   astroneer:
-    image: local/astroneer-upstream:0.18
+    image: local/astroneer-upstream:0.21
     build:
       context: .
       args:

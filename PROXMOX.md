@@ -1,4 +1,4 @@
-# Proxmox OCI専用手順・レビュー v0.18（検証候補）
+# Proxmox OCI専用手順・レビュー v0.21（検証候補）
 
 v0.6のレビュー結果に基づく改訂。v0.16でゲーム制御はキット独自のランチャーに置き換えたが、PVE側の手順は変わらない。PVE本体での実行試験は未実施（§4.1の手順は、空の /data を持つCTを模したDockerコンテナで、pct exec 相当の環境を空にした実行により本物のゲームで確認した）。READMEのDocker側受入試験を先に行うことを推奨する。Dockerを使わない場合（PodmanやGitHub Actionsでビルド）は、イメージ内テスト（模擬ゲーム）までを済ませ、実ゲームでの確認はCTで行う（README §1.1、§1.2）。CT 150、local-lvm、vmbr0、192.168.10.50/24等は例であり、空きID、ストレージ、ネットワークを自分の環境に合わせる。共有のPVEホストや既存CTの設定を自動変更しない。
 
@@ -156,6 +156,9 @@ pct exec 150 -- $A import /data/import
 pct exec 150 -- $A configure --public-ip '実際のグローバルIPv4' --owner '自分のSteam名' --name 'ASTRONEER-3' --save '表示されたワールド名'
 # LAN内のみ（ローカルモード）なら代わりにCT自身のLAN IPv4を指定し、ルーターのポート転送はしない:
 # pct exec 150 -- $A configure --local --public-ip '192.168.10.50' --owner '自分のSteam名' --name 'ASTRONEER-3' --save '表示されたワールド名'
+# 動的グローバルIP回線なら公開モードのまま --ddns を付ける（v0.20、README §4「動的グローバルIP追従（DDNS）」）。
+# PlayFab登録はグローバルIP、参加はLAN IPv4:7777直打ちでよい:
+# pct exec 150 -- $A configure --public-ip '今のグローバルIPv4' --owner '自分のSteam名' --name 'ASTRONEER-3' --save '表示されたワールド名' --ddns
 pct exec 150 -- $A doctor
 pct exec 150 -- $A update
 pct exec 150 -- $A password
@@ -191,6 +194,8 @@ pct console 150
 
 各コマンド成功を確認して次へ進む。`pct console` はアプリのコンソールでありOSログイン画面ではない。離脱はPVEコンソールのescape（通常Ctrl+A→Q、表示に従う）。Ctrl+Cは停止要求となりうる。ゲームの実待受・PlayFab登録・外部とLANからの3人接続を確認。外部接続確認にはルーターのUDP転送先切替が必要。旧環境は停止し、設定を復旧できるよう残す。
 
+DDNS有効時は `pct exec 150 -- $A doctor` で設定IPと取得IPの差分、`pct exec 150 -- $A ddns check` で即時比較ができる。Cloudflare連携を使う場合は `/data/ddns.toml` の `[cloudflare]` とトークンファイル（UID10000・0600）をCT内に置く。トークンはバックアップに含まれない。
+
 メンテナンス時はUID10000で`touch /data/maintenance`、正常shutdown（`--timeout 300 --forceStop 0`）、停止確認、再起動して待機。`astro-local doctor` と `backup` を実行。更新前は確認済みバックアップを別ストレージにコピー。update中にPVE shutdown/vzdumpを同時実行しない（pct execで実行した更新はPID1とは別で、PID1のシグナル処理の保証対象外）。更新が失敗したらmaintenanceを残す。updateが完了したときだけ明示的に再起動。日常の強制StopやRebootボタンを正常停止の代わりに使わない。OS再起動の前は手動の正常停止を優先する。`onboot`はすべての受入試験後だけ有効化。
 
 ## 6. vzdump/PBS・別CT復元の試験
@@ -222,7 +227,7 @@ Docker・Podman・GitHub Actionsで作ったアーカイブは中身が完全に
 ## 8. 根拠
 
 - PVE公式ドキュメントソース: https://github.com/proxmox/pve-docs/blob/master/pct.adoc
-- PVEパッケージ変更履歴（6.0.19、6.1.0、6.1.1、後続セキュリティ修正）: https://github.com/proxmox/pve-container/blob/master/debian/changelog
+- PVEパッケージ変更履歴（6.0.20、6.1.0、6.1.1、後続セキュリティ修正）: https://github.com/proxmox/pve-container/blob/master/debian/changelog
 - 2026-11-04 開発者のOCI E2Eテスト提案（採用済みと断定しない）: https://lore.proxmox.com/pve-devel/20261104190345.2573464-20-m.koeppl%40proxmox.com/
 - pctコマンド仕様: https://github.com/proxmox/pve-docs/blob/master/generated/pct.1-synopsis.adoc
 - `pct push` の実装（起動中のCTのみ、名前空間内で作成、数値UID/GID）: https://github.com/proxmox/pve-container/blob/master/src/PVE/CLI/pct.pm

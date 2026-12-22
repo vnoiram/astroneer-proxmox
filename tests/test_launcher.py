@@ -329,3 +329,27 @@ class RegistrationTest(LauncherBase):
         self.assertEqual(events,['lobby_missing','lobby_back'])
 
 if __name__=='__main__':unittest.main()
+
+class SilentCrashDiagTest(LauncherBase):
+    def test_wine_debug_marker_one_shot_and_override(self):
+        srv=self.server()
+        self.assertEqual(srv.env().get('WINEDEBUG','-all'),'-all')
+        (p.DATA/'wine-debug-next').write_text('x\n')
+        self.assertEqual(srv.env()['WINEDEBUG'],'err+all,fixme-all')
+        with patch.dict(os.environ,{'ASTRO_WINEDEBUG':'warn+all'}):
+            self.assertEqual(srv.env()['WINEDEBUG'],'warn+all')
+        with patch.dict(os.environ,{'ASTRO_WINEDEBUG':'bad;rm'}):
+            self.assertEqual(srv.env()['WINEDEBUG'],'err+all,fixme-all')
+    def test_dump_searches_wine_prefix_appdata(self):
+        d=p.DATA/'wine/drive_c/users/astro/AppData/Local/Astro/Saved/Logs'
+        d.mkdir(parents=True);(d/'Astro.log').write_text('quit reason here\n')
+        srv=self.server()
+        with self.assertLogs(L.LOG,level='WARNING') as captured:
+            self.assertTrue(srv.dump_game_file_log())
+        self.assertIn('quit reason here','\n'.join(captured.output))
+    def test_dump_missing_reports_state_and_saved_files(self):
+        srv=self.server()
+        with self.assertLogs(L.LOG,level='WARNING') as captured:
+            self.assertFalse(srv.dump_game_file_log())
+        text='\n'.join(captured.output)
+        self.assertIn('No game log file found',text);self.assertIn('[saved]',text)

@@ -70,7 +70,7 @@ class Restarts(LauncherBase):
     def running(self,**s):
         srv=self.server();srv.s.update(s);srv.state='running';srv.console.connected=True
         srv.process=types.SimpleNamespace(poll=lambda:None,returncode=None,kill=lambda:None,wait=lambda *a:None)
-        srv.kill=lambda:None;return srv
+        srv.kill=lambda:None;srv.last_refresh_ok=time.monotonic();return srv
     def test_crash_asks_for_restart(self):
         srv=self.running();srv.process=types.SimpleNamespace(poll=lambda:3)
         self.assertEqual(srv.run_loop(),L.RESTART_EXIT)

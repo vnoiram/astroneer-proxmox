@@ -10,6 +10,7 @@ reference; no code from it is used.
 import argparse, collections, datetime as dt, hashlib, json, logging, os, queue, re, shlex, shutil, signal, socket, struct, subprocess, sys, threading, time, tomllib, zoneinfo
 from pathlib import Path
 import policy as p
+import ddns as ddns_mod
 import local_steam
 from astro_console import Console, ConsoleError, CATEGORIES, SETTABLE
 from playfab_client import PlayFab, PlayFabError
@@ -72,6 +73,17 @@ def load_settings(path):
         try: tz=zoneinfo.ZoneInfo(zone)
         except (zoneinfo.ZoneInfoNotFoundError,ValueError,OSError): raise LaunchError('Unknown TimeZone: '+zone) from None
     settings=p.SETTINGS;engine=p.ENGINE
+    # DDNS is opt-in and public-mode only.  A malformed ddns.toml must
+    # not stop the server: warn and run without tracking (doctor and
+    # `astro-local ddns check` surface the error).
+    ddns_cfg=None
+    try:
+        loaded=ddns_mod.load_config()
+        if loaded.get('insecure_permissions'):
+            LOG.warning('ddns.toml is group/other accessible; it may hold a Cloudflare token, chmod 0600 it')
+        if loaded['enabled']: ddns_cfg=loaded
+    except ValueError as e:
+        LOG.warning('DDNS disabled: %s',e)
     port=int(p.read_ini(engine,'URL','Port') or p.GAME_PORT)
     mode=p.network_mode()  # read once: IP validation and local_mode must agree
     return {
@@ -88,6 +100,7 @@ def load_settings(path):
         'backup_keep':number('BackupKeepCount',72,1,1000,(int,)),
         'public_ip':p.require_ip(p.read_ini(settings,p.SECTION,'PublicIP'),mode),
         'local_mode':mode=='local',
+        'ddns':None if mode=='local' else ddns_cfg,
         'port':port,
         'console_port':int(p.read_ini(settings,p.SECTION,'ConsolePort') or p.CONSOLE_PORT),
         'console_password':p.read_ini(settings,p.SECTION,'ConsolePassword') or '',
@@ -129,6 +142,7 @@ MESSAGES={
     'lobby_back':'Lobby listed with PlayFab again',
     'restart':'Restarting the server ({reason})',
     'backup':'Backup written ({file})',
+    'ddns_change':'Global IPv4 changed {old} -> {new}; restart when no player is online',
 }
 
 class _Capture(logging.Handler):
@@ -215,11 +229,26 @@ class Server:
         self.restart_reason=None;self.unlisted_checks=0;self.restart_postponed=False
         self.next_restart=next_restart_time(time.time(),settings.get('restart_every_hours',0),settings.get('restart_at',''),settings.get('time_zone'))
         self.next_backup=None;self.console_server=None
+        self.ddns=settings.get('ddns');self.next_ddns_check=None
+        self.ddns_pending=None;self.ddns_postponed=False;self._ddns_result=None;self._ddns_thread=None
+        self._ddns_thread_started=None;self._ddns_generation=0
+        self.last_refresh_ok=None;self.started_wall=None;self.wine_debug_used=False
 
     # ---- environment
 
     def env(self):
-        e=os.environ.copy();e['WINEPREFIX']=str(p.DATA/'wine');e.setdefault('WINEDEBUG','-all')
+        e=os.environ.copy();e['WINEPREFIX']=str(p.DATA/'wine')
+        # Normal operation is silent (WINEDEBUG=-all from the wrapper). For
+        # diagnosis only: ASTRO_WINEDEBUG overrides it, and after a silent
+        # unexpected end (no stdout/stderr, no game log) the launcher leaves
+        # a one-shot marker so the next start keeps Wine errors in game-*.log.
+        override=os.environ.get('ASTRO_WINEDEBUG','')
+        if override and re.fullmatch(r'[A-Za-z0-9+,=_-]{1,128}',override):
+            e['WINEDEBUG']=override
+        elif (p.DATA/'wine-debug-next').is_file() and not (p.DATA/'wine-debug-next').is_symlink():
+            e['WINEDEBUG']='err+all,fixme-all'
+        else:
+            e.setdefault('WINEDEBUG','-all')
         return e
 
     def wineboot(self):
@@ -296,40 +325,89 @@ class Server:
         game_log=self.open_game_log()
         if self.game_log_path is not None:
             LOG.info('Game stdout/stderr: %s (game log file: %s)',self.game_log_path,p.SAVED/'Logs')
-        self.process=subprocess.Popen([self.wine,str(exe),'-log'],env=self.env(),cwd=p.GAME,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        env=self.env();self.started_wall=time.time()
+        self.wine_debug_used=env.get('WINEDEBUG') not in (None,'-all')
+        if self.wine_debug_used:
+            LOG.info('Wine diagnostics on for this start: WINEDEBUG=%s',env['WINEDEBUG'])
+            (p.DATA/'wine-debug-next').unlink(missing_ok=True)  # one-shot
+        self.process=subprocess.Popen([self.wine,str(exe),'-log'],env=env,cwd=p.GAME,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         threading.Thread(target=self._pump,args=(self.process.stdout,game_log),daemon=True).start()
 
+    GAME_LOG_CAP=16*1024*1024
     def _pump(self,stream,game_log=None):
+        written=0;capped=False
         try:
             for raw in iter(stream.readline,b''):
                 line=raw.decode('utf-8','replace').rstrip()
                 self.output.append(line);LOG.debug('[game] %s',line)
                 if game_log is not None:
-                    try: game_log.write(line+'\n');game_log.flush()
+                    # Wine diagnostics can flood: cap the file, keep draining.
+                    if written>=self.GAME_LOG_CAP:
+                        if not capped:
+                            capped=True
+                            try: game_log.write('[game log truncated at cap; further output discarded]\n');game_log.flush()
+                            except OSError: game_log=None
+                        continue
+                    try:
+                        game_log.write(line+'\n');game_log.flush();written+=len(line)+1
                     except OSError: game_log=None
         finally:
             if game_log is not None:
                 try: game_log.close()
                 except OSError: pass
 
-    def dump_game_file_log(self,lines=30):
-        """On an unexpected end, copy the tail of the game's own log
-        (/data/game/Astro/Saved/Logs/*.log) into the launcher log: the game
-        often writes its quit reason there and nothing to stdout."""
-        logs=p.SAVED/'Logs'
+    def game_log_candidates(self):
+        """Where UE/Wine may actually write the game log. The expected place is
+        Astro/Saved/Logs, but a migrated/odd layout can put it in the Wine
+        prefix AppData, next to the shipping exe, or in Saved/Crashes."""
+        roots=[p.SAVED/'Logs',p.SAVED/'Crashes',p.GAME,p.GAME/'Astro/Binaries/Win64']
+        wine=p.DATA/'wine/drive_c/users'
         try:
-            p.reject_symlinks(logs)
-            candidates=[f for f in logs.glob('*.log') if f.is_file() and not f.is_symlink()]
-            if not candidates:
-                LOG.warning('No game log file under %s',logs);return
+            roots += [d/'AppData/Local/Astro/Saved/Logs' for d in wine.iterdir() if d.is_dir() and not d.is_symlink()]
+        except OSError: pass
+        found=[]
+        for root in roots:
+            try:
+                p.reject_symlinks(root)
+                if root.is_dir():
+                    found += [f for f in root.rglob('*.log') if f.is_file() and not f.is_symlink()]
+            except (OSError,ValueError): continue
+        return found
+
+    def dump_game_file_log(self,lines=30):
+        """On an unexpected end, copy the tail of the game's own log into the
+        launcher log: the game often writes its quit reason there and nothing
+        to stdout. Returns True when a log file was found."""
+        candidates=self.game_log_candidates()
+        if self.started_wall is not None:
+            # A log from a previous run must not mask this run's silent
+            # end (it also suppressed the one-shot Wine diagnostics).
+            fresh=[]
+            for c in candidates:
+                try:
+                    if c.stat().st_mtime>=self.started_wall-5: fresh.append(c)
+                except OSError: pass
+            candidates=fresh
+        if not candidates:
+            logs=p.SAVED/'Logs'
+            state='missing' if not logs.exists() else 'not a directory' if not logs.is_dir() else 'empty'
+            LOG.warning('No game log file found (checked %s [%s], Saved/Crashes, game dir, Wine prefix AppData)',logs,state)
+            try:
+                newest=sorted((f for f in p.SAVED.rglob('*') if f.is_file() and not f.is_symlink()),
+                              key=lambda f:f.stat().st_mtime_ns,reverse=True)[:10]
+                for f in newest: LOG.warning('[saved] %s (%d bytes)',f.relative_to(p.SAVED),f.stat().st_size)
+            except (OSError,ValueError): pass
+            return False
+        try:
             newest=max(candidates,key=lambda f:f.stat().st_mtime_ns)
-            with open(newest,'rb') as fh:
+            with os.fdopen(os.open(newest,os.O_RDONLY|os.O_NOFOLLOW),'rb') as fh:
                 fh.seek(0,os.SEEK_END);size=fh.tell();fh.seek(max(0,size-65536))
                 tail=fh.read().decode('utf-8','replace').splitlines()[-lines:]
             LOG.warning('Last %d lines of %s:',len(tail),newest)
             for line in tail: LOG.warning('[gamelog] %s',line)
+            return True
         except (OSError,ValueError) as e:
-            LOG.warning('Game log file unreadable: %s',type(e).__name__)
+            LOG.warning('Game log file unreadable: %s',type(e).__name__);return False
 
     # ---- console helpers
 
@@ -347,6 +425,7 @@ class Server:
             LOG.debug('Status read failed: %s',e);return False
         old_players,old_games=self.players,self.save_list
         self.stats,self.players,self.save_list=stats,players,games
+        self.last_refresh_ok=time.monotonic()
         if old_players is not None: self.compare(old_players,old_games)
         return True
 
@@ -432,6 +511,12 @@ class Server:
         if not listed and not self.lobby_missing: self.lobby_missing=True;self.events.emit('lobby_missing',lobby=self.lobby)
         elif listed and self.lobby_missing: self.lobby_missing=False;self.events.emit('lobby_back',lobby=self.lobby)
 
+    def players_fresh(self):
+        # An empty player list from a lost console is stale, not proof
+        # nobody is online; restarts must wait for a recent refresh.
+        if self.players is None or self.last_refresh_ok is None: return False
+        return time.monotonic()-self.last_refresh_ok<=max(30,3*self.s.get('status_interval',3))
+
     def online_count(self):
         return sum(1 for r in self.players or [] if r.get('inGame') is True)
 
@@ -444,11 +529,109 @@ class Server:
         if self.next_restart is not None and time.time()>=self.next_restart: due='scheduled'
         elif self.s.get('restart_unlisted') and self.unlisted_checks>=UNLISTED_RESTART_CHECKS: due='unlisted'
         if due is None: self.restart_postponed=False;return
-        if self.players is None or self.online_count():
+        if not self.players_fresh() or self.online_count():
             if not self.restart_postponed:
                 self.restart_postponed=True;LOG.info('%s restart postponed until no player is online',due.capitalize())
             return
         self.request_restart(due)
+
+    # ---- dynamic global IPv4 (DDNS)
+
+    def _ddns_fetch(self):
+        """Fetch in a thread so a slow echo service never stalls stops
+        or console commands.  Result lands in self._ddns_result."""
+        cfg=self.ddns;self._ddns_generation+=1;generation=self._ddns_generation
+        def work():
+            ip=ddns_mod.fetch_public_ip(cfg['check_urls'])
+            if generation==self._ddns_generation: self._ddns_result=ip
+        self._ddns_thread=threading.Thread(target=work,daemon=True)
+        self._ddns_thread_started=time.monotonic()
+        self._ddns_thread.start()
+
+    def _ddns_cloudflare(self,ip):
+        cf=(self.ddns or {}).get('cloudflare')
+        if not cf or not cf.get('enabled',True): return
+        try:
+            ddns_mod.update_cloudflare(cf,ip)
+            LOG.info('Cloudflare DNS %s updated to %s',cf['record_name'],ip)
+        except ValueError as e:
+            LOG.warning('%s (continuing; ini tracking is unaffected)',e)
+
+    def apply_ddns_at_start(self):
+        """Before the game launches: if the current global IPv4 (or an
+        address recorded by the previous run) differs from ini
+        PublicIP, write it into the ini now.  Fetch failure keeps the
+        configured address.  Public mode with DDNS enabled only."""
+        if not self.ddns or self.s.get('local_mode'): return
+        fetched=ddns_mod.fetch_public_ip(self.ddns['check_urls'])
+        target=fetched or ddns_mod.read_pending()
+        if fetched is None:
+            LOG.warning('DDNS: current global IPv4 could not be fetched; keeping %s',self.s['public_ip'])
+        if target and target!=self.s['public_ip']:
+            try:
+                p.reject_symlinks(p.SETTINGS)
+                p.update_ini(p.SETTINGS,p.SECTION,{'PublicIP':target})
+            except (OSError,ValueError) as e:
+                # Never block the start on DDNS: keep the configured
+                # address and the pending marker for the next start.
+                LOG.warning('DDNS: could not apply PublicIP %s (%s); keeping %s',
+                            target,type(e).__name__,self.s['public_ip'])
+                return
+            LOG.info('DDNS: PublicIP %s -> %s (applied before start)',self.s['public_ip'],target)
+            self.s['public_ip']=target;self.game_id=f"{target}:{self.s['port']}"
+            self._ddns_cloudflare(target)
+        try: ddns_mod.clear_pending()
+        except OSError: pass
+
+    def check_ddns(self):
+        """Periodic check while running.  On a change: record the new
+        address, update Cloudflare, and restart once nobody is online
+        (never force-restart over players; unknown player state also
+        postpones).  The ini itself is rewritten at the next start,
+        because the game rewrites its config on shutdown."""
+        if not self.ddns or self.s.get('local_mode'): return
+        now=time.monotonic()
+        if self._ddns_thread is not None:
+            if self._ddns_thread.is_alive():
+                # A hung fetch (e.g. DNS) must not block a pending
+                # restart forever: abandon it after a generous bound
+                # and ignore its late result via the generation guard.
+                bound=ddns_mod.FETCH_TIMEOUT*len(self.ddns['check_urls'])+30
+                if self._ddns_thread_started is None or time.monotonic()-self._ddns_thread_started<=bound:
+                    return
+                LOG.warning('DDNS: fetch did not finish within %d s; abandoning it',bound)
+                self._ddns_generation+=1;self._ddns_thread=None;self._ddns_result=None
+            else:
+                self._ddns_thread=None
+            fetched,self._ddns_result=self._ddns_result,None
+            if fetched is None and self._ddns_thread_started is not None and time.monotonic()-self._ddns_thread_started>ddns_mod.FETCH_TIMEOUT*len(self.ddns['check_urls'])+30:
+                pass  # abandoned above; already warned
+            elif fetched is None:
+                LOG.warning('DDNS: current global IPv4 could not be fetched; keeping %s',self.s['public_ip'])
+            elif fetched==self.s['public_ip']:
+                if self.ddns_pending is not None:
+                    LOG.info('DDNS: global IPv4 is %s again; pending restart cancelled',fetched)
+                    self.ddns_pending=None;self.ddns_postponed=False;ddns_mod.clear_pending()
+            elif fetched!=self.ddns_pending:
+                self.ddns_pending=fetched;self.ddns_postponed=False
+                try: ddns_mod.write_pending(fetched)
+                except (OSError,ValueError) as e: LOG.warning('DDNS: could not record pending address: %s',type(e).__name__)
+                self.events.emit('ddns_change',old=self.s['public_ip'],new=fetched)
+                self._ddns_cloudflare(fetched)
+            self._ddns_thread_started=None
+        if self.ddns_pending is not None:
+            if not self.players_fresh() or self.online_count():
+                if not self.ddns_postponed:
+                    self.ddns_postponed=True
+                    LOG.info('DDNS restart postponed until no player is online')
+                return
+            LOG.info('DDNS: restarting to apply PublicIP %s',self.ddns_pending)
+            self.request_restart('ddns');return
+        if self.next_ddns_check is None:
+            self.next_ddns_check=now+self.ddns['interval_minutes']*60;return
+        if now>=self.next_ddns_check:
+            self.next_ddns_check=now+self.ddns['interval_minutes']*60
+            self._ddns_fetch()
 
     def check_backup(self):
         minutes=self.s.get('backup_minutes',0)
@@ -557,7 +740,12 @@ class Server:
                     else:
                         LOG.warning('The game wrote nothing to stdout/stderr (WINEDEBUG=%s); see %s',
                                     self.env().get('WINEDEBUG',''),self.game_log_path or p.DATA/'logs')
-                    self.dump_game_file_log()
+                    found_log=self.dump_game_file_log()
+                    if not self.output and not found_log and not self.wine_debug_used:
+                        try:
+                            p.atomic(p.DATA/'wine-debug-next','err+all,fixme-all\n')
+                            LOG.warning('Silent end with no game log: next start will run once with WINEDEBUG=err+all,fixme-all (see game-*.log); run astro-local doctor and paste its output (it contains no passwords)')
+                        except (OSError,ValueError): pass
                     self.kill();return self.crash_exit()
                 self.kill();return self.crash_exit() if self.restart_reason else 1
             if self.stop.is_set():
@@ -568,7 +756,7 @@ class Server:
                 if self.connect_console() and not self.refresh(): self.console.close()
             self.check_lobby()
             if self.state=='running' and not self.stop.is_set():
-                self.check_restarts();self.check_backup()
+                self.check_restarts();self.check_backup();self.check_ddns()
             self.run_commands()
             time.sleep(.05)
 
@@ -583,6 +771,7 @@ class Server:
         """Full start. Returns the process exit code for run.py."""
         if not self.s.get('local_mode') and not self.playfab.healthy(): raise LaunchError('PlayFab API unavailable')
         if self.stop.is_set(): return 1
+        self.apply_ddns_at_start()
         self.wineboot()
         self.ensure_ticket()
         old=self.remove_stale_lobbies()

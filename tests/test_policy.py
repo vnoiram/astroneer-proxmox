@@ -1,4 +1,4 @@
-import os,sys,tempfile,unittest,socket,importlib,tarfile
+import contextlib,io,os,sys,tempfile,unittest,socket,importlib,tarfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'local'))
 import policy as p,local_steam as steam
@@ -163,4 +163,23 @@ class PolicyTest(unittest.TestCase):
                 path.write_text(old+'\n'+text if text else old.replace('[/Script/Astro.AstroServerSettings]\n','[/Script/Astro.AstroServerSettings]\nConsolePort=1235\n'))
                 with self.assertRaises(ValueError): p.preflight(False)
                 path.write_text(old)
+    def test_migrated_pc_data_checks(self):
+        self.cfg()
+        (p.SAVES/'SAVE_1.savegame').write_bytes(b'x')  # co-op name without $date
+        with self.assertRaisesRegex(ValueError,'Unexpected save file name'): p.preflight(False)
+        (p.SAVES/'SAVE_1.savegame').unlink()
+        (p.SAVES/'base$2026.12.17-12.34.56.savegame').write_bytes(b'x')
+        with self.assertRaisesRegex(ValueError,'differ only by case'): p.preflight(False)
+        (p.SAVES/'base$2026.12.17-12.34.56.savegame').unlink()
+        self.assertEqual(p.preflight(False),'BASE')
+        self.assertTrue((p.SAVED/'Logs').is_dir())
+    def test_doctor_output_has_no_passwords(self):
+        self.cfg();out=io.StringIO()
+        with contextlib.redirect_stdout(out): p.doctor()
+        text=out.getvalue()
+        self.assertIn('Settings keys (names only, password keys masked):',text)
+        self.assertIn('OwnerGuid:',text)
+        for key in ('ServerPassword','ConsolePassword'):
+            self.assertNotIn(p.read_ini(p.SETTINGS,p.SECTION,key),text)
+
 if __name__=='__main__':unittest.main()

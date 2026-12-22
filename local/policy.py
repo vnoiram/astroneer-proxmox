@@ -58,8 +58,9 @@ def require_ip(value,mode=None):
 def require_public(value):
     return require_ip(value,'public')
 
-def no_external_ip():
-    raise RuntimeError('External IP discovery disabled; configure PublicIP explicitly')
+# External IP discovery is opt-in only (DDNS, local/ddns.py): configure
+# still requires an explicit PublicIP, and nothing fetches one unless
+# /data/ddns.toml enables it.
 
 def field(value):
     # Reject controls and Unicode line separators too: splitlines() would treat
@@ -214,7 +215,7 @@ def reject_symlinks(path, root=None):
 
 
 def directories():
-    for p in (DATA,GAME,SAVED,SAVES,CONFIG,DATA/'home',DATA/'backups',DATA/'logs'):
+    for p in (DATA,GAME,SAVED,SAVES,CONFIG,SAVED/'Logs',DATA/'home',DATA/'backups',DATA/'logs'):
         reject_symlinks(p)
         p.mkdir(parents=True,exist_ok=True)
         if p.stat().st_uid==os.geteuid(): p.chmod(0o700)
@@ -343,17 +344,21 @@ def import_world(src):
     print('Next: astro-local configure --public-ip ... --owner ... --save '+shlex.quote(active)+'  (LAN-only: add --local and use the LAN IPv4)')
     return active
 
-def configure(ip,owner,name,save,new=False,local=False):
+def configure(ip,owner,name,save,new=False,local=False,ddns=None,ddns_interval=None,ddns_urls=None):
     require_ip(ip,'local' if local else 'public');field(owner);field(name);safe_save(save);directories()
     if not new and not save_snapshot(save): raise ValueError('Expected existing save missing or empty')
     if new and any(SAVES.glob('*.savegame')): raise ValueError('New world requires empty SaveGames; use separate instance')
-    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy',DATA/'network-mode'):
+    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy',DATA/'network-mode',DATA/'ddns.toml'):
         reject_symlinks(target)
+    if ddns and local: raise ValueError('DDNS tracks a dynamic global IPv4; it does not apply to --local (LAN) mode')
     require_single_section(SETTINGS,SECTION);require_single_section(ENGINE,'URL');require_single_section(ENGINE,'SystemSettings')
-    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy',DATA/'network-mode'):
+    for target in (SETTINGS,ENGINE,DATA/'launcher.toml',DATA/'world-policy',DATA/'network-mode',DATA/'ddns.toml'):
         if target.exists() and not target.is_file(): raise ValueError('Configuration target is not a regular file: '+str(target))
     for target in (SETTINGS,ENGINE):
         if target.is_file(): ini_text(target)
+    # Validate DDNS changes before writing anything: a bad interval/URL
+    # must not leave a half-applied configure (ini/mode already changed).
+    ddns_plan=_prepare_ddns(local,ddns,ddns_interval,ddns_urls)
     old=read_ini(SETTINGS,SECTION,'OwnerName')
     for n in ('registered','last-save','last-exit'): (DATA/n).unlink(missing_ok=True)
     defaults={'ServerGuid':uuid.uuid4().hex,'OwnerGuid':'','ServerPassword':secrets.token_hex(12),'ConsolePassword':secrets.token_hex(24),'DenyUnlistedPlayers':'False'}
@@ -376,6 +381,33 @@ def configure(ip,owner,name,save,new=False,local=False):
     for key,value in kept.items():
         text=re.sub(r'(?m)^'+re.escape(key)+r' = .*$',lambda _m,k=key,v=value:k+' = '+_toml_value(v),text)
     atomic(DATA/'launcher.toml',text)
+    if ddns_plan is not None:
+        import ddns as ddns_mod;ddns_mod.write_config(ddns_plan)
+
+def _prepare_ddns(local,ddns,interval,urls):
+    # Preserve an existing ddns.toml (check URLs, Cloudflare section and
+    # its token) unless the operator asked to change it.  Switching to
+    # local mode disables tracking but keeps the file for a later switch
+    # back.  A malformed existing file is only replaced when the
+    # operator explicitly configures DDNS again.
+    import ddns as ddns_mod
+    try: cfg=ddns_mod.load_config()
+    except ValueError:
+        if ddns is None and interval is None and not urls: return None
+        cfg=ddns_mod.defaults()
+    changed=False
+    if ddns is not None: cfg['enabled']=bool(ddns);changed=True
+    if interval is not None: cfg['interval_minutes']=interval;changed=True
+    if urls: cfg['check_urls']=list(urls);changed=True
+    if local and cfg['enabled']: cfg['enabled']=False;changed=True
+    if not changed: return None
+    # Validate before writing, so a bad value cannot clobber an
+    # existing file (and its Cloudflare token).
+    if isinstance(cfg['interval_minutes'],bool) or not isinstance(cfg['interval_minutes'],int) or not 1<=cfg['interval_minutes']<=1440:
+        raise ValueError('Invalid DDNS setting: CheckIntervalMinutes (1-1440)')
+    if not 1<=len(cfg['check_urls'])<=8: raise ValueError('Invalid DDNS setting: CheckUrls (1-8 URLs)')
+    cfg['check_urls']=[ddns_mod._check_url(u) for u in cfg['check_urls']]
+    return cfg
 
 PORT_RELEASE_WAIT=75  # A previous game process may still be closing its sockets.
 
@@ -405,8 +437,23 @@ def validate_tree(root, saved, probe_ports=False, promote=False):
     settings=saved/'Config/WindowsServer/AstroServerSettings.ini'
     engine=saved/'Config/WindowsServer/Engine.ini'
     saves=saved/'SaveGames'
-    for target in (settings,engine,saves,root/'world-policy',root/'launcher.toml',root/'network-mode'):
+    for target in (settings,engine,saves,saved/'Logs',root/'world-policy',root/'launcher.toml',root/'network-mode',root/'ddns.toml'):
         reject_symlinks(target,root)
+    if (saved/'Logs').exists() and not (saved/'Logs').is_dir():
+        raise ValueError('Astro/Saved/Logs exists but is not a directory; move it aside (the game cannot write its log)')
+    # Migrated PC data: a stray *.savegame that does not match
+    # NAME$YYYY.MM.DD-hh.mm.ss.savegame (e.g. a co-op SAVE_1.savegame copied
+    # as-is) or two worlds differing only by case can confuse the game's
+    # save enumeration; refuse before start instead of dying silently.
+    seen_worlds={}
+    if saves.is_dir():
+        for f in saves.glob('*.savegame'):
+            m=SAVEGAME_NAME.fullmatch(f.name)
+            if not m: raise ValueError('Unexpected save file name (expected NAME$YYYY.MM.DD-hh.mm.ss.savegame): '+f.name+'; rename only after checking the original, or move it out of SaveGames')
+            key=m['name'].casefold()
+            if key in seen_worlds and seen_worlds[key]!=m['name']:
+                raise ValueError('Save worlds differ only by case: '+seen_worlds[key]+' / '+m['name'])
+            seen_worlds[key]=m['name']
     require_single_section(settings,SECTION);require_single_section(engine,'URL');require_single_section(engine,'SystemSettings')
     reject_operator_keys(settings,SECTION,('PublicIP','OwnerName','ServerName','ActiveSaveFileDescriptiveName','MaximumPlayerCount','ConsolePort','ServerPassword','ConsolePassword','ServerGuid','OwnerGuid','DenyUnlistedPlayers','AutoSaveGameInterval','BackupSaveGamesInterval','bLoadAutoSave','bWaitForPlayersBeforeShutdown'))
     reject_operator_keys(engine,'URL',('Port',));reject_operator_keys(engine,'SystemSettings',('net.AllowEncryption',))
@@ -551,6 +598,87 @@ def record_exit(normal):
 
 RCON_RECONNECT_GRACE=15  # seconds a dropped console may take to reconnect during a stop
 
+
+def _stat_line(path):
+    try: st=path.lstat()
+    except OSError: return str(path)+': missing'
+    kind='dir' if stat.S_ISDIR(st.st_mode) else 'file' if stat.S_ISREG(st.st_mode) else 'other'
+    if path.is_symlink(): kind+=' (symlink)'
+    writable=os.access(path,os.W_OK)
+    return f"{path}: {kind} uid={st.st_uid} gid={st.st_gid} mode={oct(stat.S_IMODE(st.st_mode))} writable_by_euid={writable} size={st.st_size}"
+
+def _safe_text(value):
+    # Names/keys come from migrated files; control/escape characters
+    # must not reach the terminal or a pasted doctor report.
+    return ''.join(c if c.isprintable() else '?' for c in str(value))[:120]
+
+def migration_diagnostics():
+    """Safe-to-paste checks for migrated PC data. Prints names/metadata only,
+    never INI values (ServerPassword/ConsolePassword must not leak)."""
+    print('euid:',os.geteuid(),'egid:',os.getegid())
+    for path in (SAVED,SAVES,CONFIG,SAVED/'Logs',SETTINGS,ENGINE):
+        print(_stat_line(path))
+    if SAVES.is_dir():
+        for f in sorted(SAVES.glob('*.savegame')):
+            print('save:',_safe_text(f.name),'bytes=',f.stat().st_size if f.is_file() and not f.is_symlink() else 'not-regular',
+                  'name_ok=',bool(SAVEGAME_NAME.fullmatch(f.name)))
+        others=[f.name for f in SAVES.iterdir() if not f.name.endswith('.savegame')]
+        if others: print('SaveGames non-savegame entries:',', '.join(_safe_text(x) for x in sorted(others)[:20]))
+    # Stray client-side config copied with a whole PC Saved folder.
+    cfg_root=SAVED/'Config'
+    if cfg_root.is_dir():
+        print('Saved/Config subdirs:',', '.join(_safe_text(d.name) for d in sorted(cfg_root.iterdir(),key=lambda d:d.name)) or '-')
+        for stray in ('Windows','WindowsNoEditor'):
+            if (cfg_root/stray).exists():
+                print('Warning: Saved/Config/'+stray+' present (PC client config); the dedicated server reads Config/WindowsServer only; consider moving it aside')
+    if SETTINGS.is_file():
+        raw=read_small(SETTINGS)
+        print('AstroServerSettings.ini encoding/line-endings:',
+              'utf-16' if raw[:2] in (codecs.BOM_UTF16_LE,codecs.BOM_UTF16_BE) else 'utf-8',
+              'CRLF' if b'\r\n' in raw else 'LF')
+        text,_enc=ini_text(SETTINGS);active=False;keys=[]
+        for line in text.splitlines():
+            name=section_name(line)
+            if name is not None: active=(name==SECTION.casefold());continue
+            if active and '=' in line: keys.append(line.split('=',1)[0].strip())
+        print('Settings keys (names only, password keys masked):',', '.join('(password)' if 'password' in k.casefold() else _safe_text(k) for k in keys) or '-')
+        dup=sorted({k for k in keys if keys.count(k)>1})
+        if dup: print('Warning: duplicate settings keys:',', '.join(_safe_text(k) for k in dup))
+        def _one(key,default=''):
+            try: return read_ini(SETTINGS,SECTION,key,default)
+            except ValueError: return '(duplicate)'
+        print('OwnerGuid:', 'set' if (_one('OwnerGuid') or '') not in ('','(duplicate)') else _one('OwnerGuid') or 'empty',
+              '; DenyUnlistedPlayers:', _safe_text(_one('DenyUnlistedPlayers','(absent)')),
+              '; PlayerProperties entries:', keys.count('PlayerProperties'))
+    logs=SAVED/'Logs'
+    print('Saved/Logs entries:', ', '.join(_safe_text(x) for x in sorted(f.name for f in logs.iterdir())[:20]) if logs.is_dir() else '(no directory)')
+
+def _doctor_ddns(mode,fetch=None):
+    # Configured vs fetched global IPv4.  Fetching happens only when
+    # DDNS is enabled (doctor must not surprise-contact echo services);
+    # `astro-local ddns check` fetches on demand.  Never prints tokens.
+    import ddns as ddns_mod
+    configured=read_ini(SETTINGS,SECTION,'PublicIP')
+    try: cfg=ddns_mod.load_config()
+    except ValueError as e:
+        print('DDNS: ddns.toml invalid ('+str(e)+'); tracking disabled until fixed');return
+    if cfg.get('insecure_permissions'):
+        print('Warning: ddns.toml is group/other accessible; it may hold a Cloudflare token, chmod 0600 it')
+    if mode=='local':
+        print('DDNS: not applicable in local mode');return
+    if not cfg['enabled']:
+        print('DDNS: disabled (enable with configure --ddns; check on demand with: astro-local ddns check)');return
+    fetched=(fetch or ddns_mod.fetch_public_ip)(cfg['check_urls'])
+    cf='; Cloudflare record '+cfg['cloudflare']['record_name'] if cfg['cloudflare'] and cfg['cloudflare'].get('enabled',True) else ''
+    if fetched is None:
+        print(f"DDNS: enabled, every {cfg['interval_minutes']} min{cf}; configured {configured}; current global IPv4 could not be fetched (keeping configured address)")
+    elif fetched==configured:
+        print(f"DDNS: enabled, every {cfg['interval_minutes']} min{cf}; configured {configured}; fetched {fetched} (match)")
+    else:
+        pending=ddns_mod.read_pending()
+        print(f"DDNS: enabled, every {cfg['interval_minutes']} min{cf}; configured {configured}; fetched {fetched} (DIFFERS; "
+              +('restart pending, applied at next start)' if pending==fetched else 'will be applied when no player is online)'))
+
 def doctor():
     name=preflight(False,promote=False)
     print('Configuration, directories and selected save policy: OK; world:',name)
@@ -561,6 +689,8 @@ def doctor():
             bound=any(int(row.split()[1].split(':')[-1],16)==port and (proto=='udp' or row.split()[3]=='0A') for row in rows)
             print(proto.upper(),port,'local socket present' if bound else 'not listening')
         except (OSError,ValueError,IndexError): print(proto.upper(),port,'not observable')
+    _doctor_ddns(mode)
+    migration_diagnostics()
     print('Update failure marker:',(DATA/'update.failed').exists())
     if (DATA/'import').is_dir() and not (DATA/'import').is_symlink():
         print('Note: data/import still holds the files used by import; delete it once the world is confirmed (backups do not include it)')
@@ -573,6 +703,12 @@ def restore(archive):
     """Restore only to an empty, offline instance, using the local backup format."""
     for target in (SETTINGS,SAVES,DATA/'world-policy',DATA/'launcher.toml',DATA/'network-mode'):
         reject_symlinks(target)
+    # ddns.toml may hold a Cloudflare token from a previous life and is
+    # deliberately not in backups; a restored volume must not silently
+    # inherit it (or stale pending/diagnostic markers).
+    for name in ('ddns.toml','ddns-pending-ip','wine-debug-next'):
+        if (DATA/name).exists() or (DATA/name).is_symlink():
+            raise ValueError('Restore requires a fresh data volume; move aside stale '+name+' first')
     if (DATA/'world-policy').exists() or (DATA/'network-mode').exists() or SETTINGS.exists() or any(SAVES.glob('*.savegame')):
         raise ValueError('Restore requires a fresh data volume, never overwrite live data')
     directories()

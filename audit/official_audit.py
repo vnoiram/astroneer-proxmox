@@ -17,7 +17,7 @@ def main():
     ap.add_argument('mode', choices=['source','image','pve'])
     ap.add_argument('--project', type=Path, default=Path.cwd())
     ap.add_argument('--out', type=Path, required=True, help='new private output directory')
-    ap.add_argument('--image', default='local/astroneer-upstream:0.18')
+    ap.add_argument('--image', default='local/astroneer-upstream:0.21')
     ap.add_argument('--ctid', type=int)
     ap.add_argument('--backend', choices=['iptables','nftables'])
     ap.add_argument('--live', action='store_true', help='read live CT data; requires existing running CT')
@@ -79,7 +79,7 @@ def main():
             run('trivy-image',['trivy','image','--image-src','docker','--scanners','vuln,secret','--image-config-scanners','misconfig,secret','--exit-code','1',a.image],timeout=1800)
             run('sbom',['trivy','image','--image-src','docker','--format','cyclonedx','--output',str(out/'sbom.cdx.json'),a.image],timeout=1800)
         else: note('trivy-image','NOT_RUN','local image missing or engine unavailable')
-        if a.image!='local/astroneer-upstream:0.18':
+        if a.image!='local/astroneer-upstream:0.21':
             note('image-identity','MANUAL','non-default image reference; confirm it is the locally built kit image')
         note('post-download-game','MANUAL','scan installed /data/game after download on isolated machine; build image does not include it')
     else:
