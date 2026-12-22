@@ -328,7 +328,6 @@ class RegistrationTest(LauncherBase):
         events=[json.loads(l)['event'] for l in (p.DATA/'logs/events.jsonl').read_text().splitlines()]
         self.assertEqual(events,['lobby_missing','lobby_back'])
 
-if __name__=='__main__':unittest.main()
 
 class SilentCrashDiagTest(LauncherBase):
     def test_wine_debug_marker_one_shot_and_override(self):
@@ -353,3 +352,5 @@ class SilentCrashDiagTest(LauncherBase):
             self.assertFalse(srv.dump_game_file_log())
         text='\n'.join(captured.output)
         self.assertIn('No game log file found',text);self.assertIn('[saved]',text)
+
+if __name__=='__main__':unittest.main()

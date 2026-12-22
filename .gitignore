@@ -12,3 +12,4 @@ htmlcov/
 __pycache__/
 *.pyc
 .pre-push-check-ignore.md
+.serena/

@@ -70,7 +70,7 @@ class DdnsReviewTest(Base):
         self.assertIsNone(handler.redirect_request(req,None,302,'x',{},'https://u:p@example.com/ip'))
     def test_stale_empty_players_do_not_restart(self):
         self.configure(ddns=True,ddns_interval=1)
-        srv=self.server(players=[]);srv.last_refresh_ok=time.monotonic()-3600
+        srv=self.server(players=[]);srv.last_refresh_ok=time.monotonic()-300
         srv._ddns_result='1.2.3.4';srv._ddns_thread=types.SimpleNamespace(is_alive=lambda:False)
         srv.check_ddns()
         self.assertEqual(srv.ddns_pending,'1.2.3.4');self.assertFalse(srv.stop.is_set())
@@ -103,6 +103,69 @@ class DiagnosticsReviewTest(Base):
         (p.DATA/'ddns.toml').write_text('[ddns]\nEnabled = true\n')
         with self.assertRaises(ValueError) as ctx: p.restore('/nonexistent.tar.gz')
         self.assertIn('ddns.toml',str(ctx.exception))
+
+
+class CloudReviewFixTest(Base):
+    """Fixes from the cloud review of v0.21."""
+    CF={'enabled':True,'zone_id':'zone123456','record_id':'record123456',
+        'record_name':'astro.example.com','api_token':None,'api_token_file':None}
+    def test_unreadable_token_file_is_value_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token=Path(tmp)/'token';token.write_text('file-token-value\n');token.chmod(0o600)
+            cf=dict(self.CF,api_token_file=str(token))
+            def denied(*a,**k): raise PermissionError(13,'Permission denied')
+            with patch.object(p,'read_small',denied), self.assertRaises(ValueError) as ctx:
+                ddns.update_cloudflare(cf,'1.2.3.4',opener=lambda *a,**k:None)
+            self.assertNotIn('file-token-value',str(ctx.exception))
+    def test_launcher_survives_cloudflare_oserror(self):
+        self.configure(ddns=True)
+        srv=self.server(players=[]);srv.ddns=dict(srv.ddns,cloudflare=dict(self.CF,api_token='tokenvalue1'))
+        def boom(*a,**k): raise PermissionError(13,'Permission denied')
+        with patch.object(ddns,'update_cloudflare',boom):
+            srv._ddns_cloudflare('1.2.3.4')  # must not raise
+    def due_restart(self,stale):
+        self.configure()
+        srv=self.server(players=[]);srv.next_restart=time.time()-1
+        srv.last_refresh_ok=time.monotonic()-stale
+        srv.check_restarts();return srv
+    def test_short_console_loss_still_postpones(self):
+        srv=self.due_restart(300);self.assertFalse(srv.stop.is_set())
+    def test_long_console_loss_no_longer_blocks_restart(self):
+        srv=self.due_restart(L.CONSOLE_STALE_RESTART+5)
+        self.assertTrue(srv.stop.is_set());self.assertEqual(srv.restart_reason,'scheduled')
+    def test_never_refreshed_counts_from_running_start(self):
+        self.configure()
+        srv=self.server(players=None);srv.next_restart=time.time()-1;srv.last_refresh_ok=None
+        srv.running_since=time.monotonic();srv.check_restarts();self.assertFalse(srv.stop.is_set())
+        srv.running_since=time.monotonic()-L.CONSOLE_STALE_RESTART-5;srv.check_restarts()
+        self.assertTrue(srv.stop.is_set())
+    def test_long_console_loss_releases_ddns_restart(self):
+        self.configure(ddns=True,ddns_interval=1)
+        srv=self.server(players=[]);srv.ddns_pending='1.2.3.4'
+        srv.last_refresh_ok=time.monotonic()-L.CONSOLE_STALE_RESTART-5
+        srv.check_ddns();self.assertEqual(srv.restart_reason,'ddns')
+    def test_unwritable_ini_does_not_restart_in_a_loop(self):
+        self.configure(ddns=True,ddns_interval=1)
+        srv=self.server(players=[])
+        def readonly(*a,**k): raise PermissionError(13,'Permission denied')
+        with patch.object(ddns,'fetch_public_ip',return_value='1.2.3.4'), patch.object(p,'update_ini',readonly):
+            srv.apply_ddns_at_start()
+        self.assertEqual(srv.ddns_unwritable,'1.2.3.4');self.assertEqual(srv.s['public_ip'],'8.8.8.8')
+        for _ in range(2):
+            srv._ddns_result='1.2.3.4';srv._ddns_thread=types.SimpleNamespace(is_alive=lambda:False)
+            srv.check_ddns()
+        self.assertIsNone(srv.ddns_pending);self.assertFalse(srv.stop.is_set())
+        srv._ddns_result='5.6.7.8';srv._ddns_thread=types.SimpleNamespace(is_alive=lambda:False)
+        srv.check_ddns()  # a further change is still followed
+        self.assertTrue(srv.stop.is_set());self.assertEqual(srv.restart_reason,'ddns')
+    def test_unittest_main_is_last_in_every_test_file(self):
+        # Code after `if __name__=='__main__': unittest.main()` never runs
+        # when a test file is executed directly.
+        import ast
+        for f in sorted((ROOT/'tests').glob('test_*.py')):
+            body=ast.parse(f.read_text()).body
+            mains=[i for i,n in enumerate(body) if isinstance(n,ast.If) and '__main__' in ast.unparse(n.test)]
+            if mains: self.assertEqual(mains,[len(body)-1],f.name)
 
 if __name__=='__main__':
     unittest.main()

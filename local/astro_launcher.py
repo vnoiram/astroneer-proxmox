@@ -31,6 +31,7 @@ SAVE_CONFIRM=25
 WINESERVER_KILL=15
 RESTART_EXIT=75              # exit code that asks run.py to start the server again
 UNLISTED_RESTART_CHECKS=2    # consecutive lobby checks without our lobby before a restart
+CONSOLE_STALE_RESTART=1800   # a due restart stops waiting after this long without a console refresh
 CONSOLE_SOCKET=os.environ.get('ASTRO_CONSOLE_SOCKET','/tmp/astro-console.sock')
 CONSOLE_REPLY_TIMEOUT=60
 
@@ -233,6 +234,7 @@ class Server:
         self.ddns_pending=None;self.ddns_postponed=False;self._ddns_result=None;self._ddns_thread=None
         self._ddns_thread_started=None;self._ddns_generation=0
         self.last_refresh_ok=None;self.started_wall=None;self.wine_debug_used=False
+        self.running_since=None;self.stale_restart_warned=False;self.ddns_unwritable=None;self.ddns_unwritable_warned=False
 
     # ---- environment
 
@@ -517,6 +519,23 @@ class Server:
         if self.players is None or self.last_refresh_ok is None: return False
         return time.monotonic()-self.last_refresh_ok<=max(30,3*self.s.get('status_interval',3))
 
+    def players_block_restart(self):
+        """True while a due restart must wait: someone is online, or the
+        player list is stale.  A console that stays silent for
+        CONSOLE_STALE_RESTART (a hung game) stops blocking, so scheduled,
+        unlisted and DDNS restarts cannot be postponed forever; the save
+        before that stop cannot be confirmed."""
+        if self.players_fresh():
+            self.stale_restart_warned=False
+            return bool(self.online_count())
+        ref=self.last_refresh_ok if self.last_refresh_ok is not None else self.running_since
+        if ref is not None and time.monotonic()-ref>=CONSOLE_STALE_RESTART:
+            if not self.stale_restart_warned:
+                self.stale_restart_warned=True
+                LOG.warning('No console reply for %d s; restarting without a player count (save cannot be confirmed)',int(time.monotonic()-ref))
+            return False
+        return True
+
     def online_count(self):
         return sum(1 for r in self.players or [] if r.get('inGame') is True)
 
@@ -529,7 +548,7 @@ class Server:
         if self.next_restart is not None and time.time()>=self.next_restart: due='scheduled'
         elif self.s.get('restart_unlisted') and self.unlisted_checks>=UNLISTED_RESTART_CHECKS: due='unlisted'
         if due is None: self.restart_postponed=False;return
-        if not self.players_fresh() or self.online_count():
+        if self.players_block_restart():
             if not self.restart_postponed:
                 self.restart_postponed=True;LOG.info('%s restart postponed until no player is online',due.capitalize())
             return
@@ -554,8 +573,8 @@ class Server:
         try:
             ddns_mod.update_cloudflare(cf,ip)
             LOG.info('Cloudflare DNS %s updated to %s',cf['record_name'],ip)
-        except ValueError as e:
-            LOG.warning('%s (continuing; ini tracking is unaffected)',e)
+        except (ValueError,OSError) as e:
+            LOG.warning('%s (continuing; ini tracking is unaffected)',e if isinstance(e,ValueError) else 'Cloudflare DNS update failed: '+type(e).__name__)
 
     def apply_ddns_at_start(self):
         """Before the game launches: if the current global IPv4 (or an
@@ -576,6 +595,9 @@ class Server:
                 # address and the pending marker for the next start.
                 LOG.warning('DDNS: could not apply PublicIP %s (%s); keeping %s',
                             target,type(e).__name__,self.s['public_ip'])
+                # Remember it: restarting again for the same address would
+                # fail the same way every check interval.
+                self.ddns_unwritable=target
                 return
             LOG.info('DDNS: PublicIP %s -> %s (applied before start)',self.s['public_ip'],target)
             self.s['public_ip']=target;self.game_id=f"{target}:{self.s['port']}"
@@ -612,6 +634,10 @@ class Server:
                 if self.ddns_pending is not None:
                     LOG.info('DDNS: global IPv4 is %s again; pending restart cancelled',fetched)
                     self.ddns_pending=None;self.ddns_postponed=False;ddns_mod.clear_pending()
+            elif fetched==self.ddns_unwritable:
+                if not self.ddns_unwritable_warned:
+                    self.ddns_unwritable_warned=True
+                    LOG.warning('DDNS: global IPv4 is %s, but PublicIP could not be written at start; not restarting for it again (fix the ini file, then restart)',fetched)
             elif fetched!=self.ddns_pending:
                 self.ddns_pending=fetched;self.ddns_postponed=False
                 try: ddns_mod.write_pending(fetched)
@@ -620,7 +646,7 @@ class Server:
                 self._ddns_cloudflare(fetched)
             self._ddns_thread_started=None
         if self.ddns_pending is not None:
-            if not self.players_fresh() or self.online_count():
+            if self.players_block_restart():
                 if not self.ddns_postponed:
                     self.ddns_postponed=True
                     LOG.info('DDNS restart postponed until no player is online')
@@ -790,7 +816,7 @@ class Server:
                 self.kill();return 1
             p.record_exit(False);self.kill();return self.crash_exit()
         p.atomic(p.DATA/'registered','startup registration observed\n')
-        self.state='running';self.last_lobby_check=time.monotonic();self.unlisted_checks=0
+        self.state='running';self.last_lobby_check=time.monotonic();self.unlisted_checks=0;self.running_since=time.monotonic()
         self.events.emit('start',build=self.build)
         if self.s.get('local_mode'): self.events.emit('local_ready',endpoint=self.game_id)
         else: self.events.emit('registered',lobby=self.lobby or 'unlisted')

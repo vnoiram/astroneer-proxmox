@@ -186,7 +186,6 @@ class ProxmoxV13(unittest.TestCase):
                 except ValueError: errors=['rejected']
                 self.assertTrue(errors)
 
-if __name__=='__main__': unittest.main()
 
 class SelfReviewV13Test(unittest.TestCase):
     def test_proxmox_real_pct_spellings(self):
@@ -205,3 +204,5 @@ class SelfReviewV13Test(unittest.TestCase):
         # CurlTimeout contains 'url' but is not an outbound endpoint key.
         self.assertIsNone(re.search(r'webhook|endpoint|(^|_)url($|_)|URL$','CurlTimeout'))
         self.assertIsNotNone(re.search(r'webhook|endpoint|(^|_)url($|_)|URL$','webhook_url'))
+
+if __name__=='__main__': unittest.main()

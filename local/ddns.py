@@ -16,7 +16,7 @@ backups) or in a token file it points at, and is never logged.
 Every failure here is non-fatal: a failed fetch or DNS update keeps
 the current address and the server running.
 """
-import json, os, re, stat, tomllib, urllib.error, urllib.parse, urllib.request
+import json, os, re, tomllib, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 import policy as p
 
@@ -166,7 +166,11 @@ def _cloudflare_token(cf):
             raise ValueError('Cloudflare token file must be mode 0600 (not group/other accessible)')
     except OSError:
         raise ValueError('Cloudflare token file unreadable') from None
-    raw=p.read_small(token_path,4096).decode().strip()
+    try: raw=p.read_small(token_path,4096).decode().strip()
+    except (OSError,UnicodeDecodeError,ValueError):
+        # e.g. root-owned 0600 file: unreadable for UID 10000.  A plain
+        # OSError would escape callers that only expect ValueError.
+        raise ValueError('Cloudflare token file unreadable (owner must be UID 10000, mode 0600)') from None
     if not raw or any(c.isspace() for c in raw): raise ValueError('Cloudflare token file is empty or malformed')
     return raw
 
